@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 struct CodexInstallation: Identifiable, Equatable, Sendable {
@@ -6,6 +7,10 @@ struct CodexInstallation: Identifiable, Equatable, Sendable {
     var accountEmail: String?
     var planType: String?
     var accountType: String? = nil
+    /// Amazon Bedrock 账号的凭证来源；仅在 accountType == "amazonBedrock" 时有意义。
+    var credentialSource: String? = nil
+    /// 服务端标记该账号是否需要重新走 OpenAI 认证。
+    var requiresOpenaiAuth: Bool = false
     var inspectionFailed = false
 
     var id: String { path }
@@ -38,15 +43,83 @@ struct CodexInstallation: Identifiable, Equatable, Sendable {
     }
 }
 
+/// 服务的登录方式，对应 app-server 返回的 `account.type`。
+enum AccountProvider: String, Sendable, Equatable {
+    case chatgpt
+    case apiKey
+    case amazonBedrock
+    case unknown
+
+    init(raw: String?) {
+        switch raw {
+        case "chatgpt": self = .chatgpt
+        case "apiKey": self = .apiKey
+        case "amazonBedrock": self = .amazonBedrock
+        default: self = .unknown
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .chatgpt: return "ChatGPT 账号"
+        case .apiKey: return "API Key"
+        case .amazonBedrock: return "Amazon Bedrock"
+        case .unknown: return "未知来源"
+        }
+    }
+}
+
 struct CodexAccountInfo: Equatable, Sendable {
     let email: String?
     let planType: String?
     let accountType: String?
+    let credentialSource: String?
+    let requiresOpenaiAuth: Bool
+}
+
+/// 一个用量窗口的分类。
+/// 边界值参考 Codex 官方 TUI 与 CodexBar 的实际观测：
+/// - 5 小时窗口约 300 分钟
+/// - 周窗口约 10,080 分钟
+/// - 月窗口约 43,200 分钟
+/// primary/secondary 字段位置不可靠，必须按 windowMinutes 数值判断。
+enum RateWindowKind: String, Sendable, Equatable, CaseIterable {
+    case short   // < 1.5 天（5h 之类）
+    case weekly  // 6 – 8 天
+    case monthly // 28 – 32 天
+    case other   // 兜底：未知周期
+}
+
+/// 一个用量窗口的完整信息。
+struct RateWindow: Equatable, Sendable {
+    let usedPercent: Double
+    let windowMinutes: Double
+    let resetsAt: Date
+    let kind: RateWindowKind
+    /// 服务端 `limitName`（如 "Codex 5h"、"Codex Weekly"），没有就为 nil。
+    let label: String?
+    /// 该窗口来自 `primary` / `secondary` / `rateLimitsByLimitId[id]`，便于 UI 标注来源。
+    let origin: String
+
+    var remainingPercent: Double {
+        min(100.0, max(0.0, 100.0 - usedPercent))
+    }
+}
+
+/// `rateLimitResetCredits` 摘要：服务端的"重置时补充 credit"信息。
+struct ResetCreditInfo: Equatable, Sendable {
+    let availableCount: Int
+    let nextCreditTitle: String?
+    let nextCreditResetAt: Date?
 }
 
 struct QuotaSnapshot: Equatable, Sendable {
-    let remainingPercent: Double
-    let resetsAt: Date
+    /// 按窗口长度降序排好的所有窗口（长 → 短）。
+    let windows: [RateWindow]
+    /// `rateLimitsByLimitId` 里的桶数量（不含 primary/secondary）。
+    let additionalBucketCount: Int
+    /// `rateLimitResetCredits` 摘要，没有就 nil。
+    let resetCredits: ResetCreditInfo?
     let observedAt: Date
     let source: Source
     var installation: CodexInstallation? = nil
@@ -56,15 +129,32 @@ struct QuotaSnapshot: Equatable, Sendable {
         case sessionLog = "本地会话"
     }
 
+    /// 默认显示的窗口：按长度降序的第一个。`displayWindow` 会进一步按用户偏好过滤。
+    var primaryWindow: RateWindow? { windows.first }
+
     var isStale: Bool {
-        Date().timeIntervalSince(observedAt) > 15 * 60
+        switch source {
+        case .appServer:
+            // app-server 是实时数据，"陈旧" 不适用，强制 false。
+            return false
+        case .sessionLog:
+            // 来自本地会话的回退数据，按更严格的阈值判定。
+            return Date().timeIntervalSince(observedAt) > 5 * 60
+        }
     }
 
+    /// 保留文本格式化逻辑（菜单栏 / 浮层都使用）。
+    /// 依赖 `primaryWindow`。
     var remainingPercentText: String {
+        guard let window = primaryWindow else { return "0" }
+        return Self.format(percent: window.remainingPercent)
+    }
+
+    static func format(percent: Double) -> String {
         var text = String(
             format: "%.2f",
             locale: Locale(identifier: "en_US_POSIX"),
-            remainingPercent
+            percent
         )
         while text.last == "0" {
             text.removeLast()
@@ -79,25 +169,20 @@ struct QuotaSnapshot: Equatable, Sendable {
 enum QuotaError: LocalizedError, Sendable {
     case noCodexBinary
     case appServer(String)
-    case noWeeklyWindow
+    /// 服务端没有返回任何可用窗口（旧版叫 noWeeklyWindow，但实际应该是"没有任何窗口"）。
+    case noUsableWindow
     case noLocalSnapshot
 
     var errorDescription: String? {
         switch self {
         case .noCodexBinary:
-            return "未检测到 Codex。请先安装并登录 ChatGPT 桌面版（或 Codex CLI）后重试。"
+            return "未检测到 Codex"
         case .appServer(let message):
-            return "读取额度失败：\(message)。请确认 ChatGPT / Codex 已登录。"
-        case .noWeeklyWindow:
-            return "服务未返回周额度数据，请稍后再试。"
+            return "读取额度失败：\(message)"
+        case .noUsableWindow:
+            return "服务未返回额度数据"
         case .noLocalSnapshot:
-            return "暂无额度数据。请先安装并登录 ChatGPT 桌面版（或 Codex CLI）。"
+            return "暂无额度数据"
         }
     }
-}
-
-struct RateWindow: Equatable, Sendable {
-    let usedPercent: Double
-    let windowMinutes: Double
-    let resetsAt: Date
 }

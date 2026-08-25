@@ -15,7 +15,7 @@ struct CodexQuotaApp: App {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "terminal")
-                Text(model.menuBarText)
+                Text(model.menuBarLiveText)
                     .monospacedDigit()
                 if model.hasDataWarning {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -25,7 +25,7 @@ struct CodexQuotaApp: App {
             .onAppear {
                 model.startAutomaticRefresh()
             }
-            .accessibilityLabel("Codex 额度 \(model.menuBarText)")
+            .accessibilityLabel("Codex 额度 \(model.menuBarLiveText)")
         }
         .menuBarExtraStyle(.window)
     }

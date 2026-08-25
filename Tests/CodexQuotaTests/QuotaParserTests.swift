@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import CodexQuota
 
+// MARK: - 现有核心场景
+
 @Test func parsesOfficialAppServerWeeklyWindow() throws {
     let json = """
     {"id":2,"result":{"rateLimits":{
@@ -13,9 +15,11 @@ import Testing
         from: Data(json.utf8),
         observedAt: Date(timeIntervalSince1970: 123)
     )
-    #expect(snapshot.remainingPercent == 43.2679)
+    let primary = try #require(snapshot.windows.first)
+    #expect(primary.kind == .weekly)
+    #expect(primary.remainingPercent == 43.2679)
     #expect(snapshot.remainingPercentText == "43.27")
-    #expect(snapshot.resetsAt == Date(timeIntervalSince1970: 1785635488))
+    #expect(primary.resetsAt == Date(timeIntervalSince1970: 1785635488))
     #expect(snapshot.source == .appServer)
 }
 
@@ -30,27 +34,18 @@ import Testing
     }}
     """
     let snapshot = try #require(QuotaParser.logSnapshot(from: Data(json.utf8)))
-    #expect(snapshot.remainingPercent == 74)
+    let primary = try #require(snapshot.windows.first)
+    #expect(primary.kind == .weekly)
+    #expect(primary.remainingPercent == 74)
     #expect(snapshot.remainingPercentText == "74")
     #expect(snapshot.source == .sessionLog)
 }
 
 @Test func displaysAtMostTwoFractionDigits() {
-    let base = QuotaSnapshot(
-        remainingPercent: 43.2,
-        resetsAt: .distantFuture,
-        observedAt: .now,
-        source: .appServer
-    )
-    #expect(base.remainingPercentText == "43.2")
-
-    let precise = QuotaSnapshot(
-        remainingPercent: 43.2679,
-        resetsAt: .distantFuture,
-        observedAt: .now,
-        source: .appServer
-    )
-    #expect(precise.remainingPercentText == "43.27")
+    #expect(QuotaSnapshot.format(percent: 43.2) == "43.2")
+    #expect(QuotaSnapshot.format(percent: 43.2679) == "43.27")
+    #expect(QuotaSnapshot.format(percent: 100) == "100")
+    #expect(QuotaSnapshot.format(percent: 0) == "0")
 }
 
 @Test func choosesSevenDayWindowInsteadOfLongerWindow() throws {
@@ -61,7 +56,10 @@ import Testing
     }}}
     """
     let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
-    #expect(snapshot.remainingPercent == 93)
+    #expect(snapshot.windows.count == 2)
+    // 排序：长在前（monthly=43200），weekly=10080 在后
+    #expect(snapshot.windows[0].kind == .monthly)
+    #expect(snapshot.windows[1].kind == .weekly)
 }
 
 @Test func parsesAccountAndTimestampWithoutFractionalSeconds() throws {
@@ -72,6 +70,7 @@ import Testing
     #expect(account.email == "user@example.com")
     #expect(account.planType == "plus")
     #expect(account.accountType == "chatgpt")
+    #expect(account.requiresOpenaiAuth == true)
 
     let logJSON = """
     {"timestamp":"2026-07-14T15:24:44Z","payload":{"rate_limits":{
@@ -82,10 +81,11 @@ import Testing
     #expect(snapshot.observedAt == ISO8601DateFormatter().date(from: "2026-07-14T15:24:44Z"))
 }
 
-@Test func rejectsNonWeeklyOnlyResponse() {
+@Test func rejectsEmptyRateLimitsResponse() {
     let json = """
     {"id":2,"result":{"rateLimits":{
-      "primary":{"usedPercent":7,"windowDurationMins":300,"resetsAt":1785635488}
+      "primary":null,
+      "secondary":null
     }}}
     """
     #expect(throws: QuotaError.self) {
@@ -93,10 +93,151 @@ import Testing
     }
 }
 
+// MARK: - 新增：月窗口与多窗口
+
+@Test func freePlanReturnsMonthlyWindow() throws {
+    let json = """
+    {"id":3,"result":{"rateLimits":{
+      "primary":{"usedPercent":12,"windowDurationMins":43200,"resetsAt":1787635488},
+      "secondary":{"usedPercent":5,"windowDurationMins":300,"resetsAt":1785635488}
+    }}}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    // 排序后：monthly 在前，short 在后
+    #expect(snapshot.windows.count == 2)
+    #expect(snapshot.windows[0].kind == .monthly)
+    #expect(snapshot.windows[0].remainingPercent == 88)
+    #expect(snapshot.windows[1].kind == .short)
+    #expect(snapshot.windows[1].remainingPercent == 95)
+}
+
+@Test func windowPreferenceAutoPicksMonthlyOverWeekly() throws {
+    let json = """
+    {"id":3,"result":{"rateLimits":{
+      "primary":{"usedPercent":10,"windowDurationMins":10080,"resetsAt":1785635488},
+      "secondary":{"usedPercent":20,"windowDurationMins":43200,"resetsAt":1787635488}
+    }}}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    let auto = AppModel.selectWindow(from: snapshot.windows, preference: .auto)
+    #expect(auto?.kind == .monthly)
+    let weekly = AppModel.selectWindow(from: snapshot.windows, preference: .weekly)
+    #expect(weekly?.kind == .weekly)
+    let monthly = AppModel.selectWindow(from: snapshot.windows, preference: .monthly)
+    #expect(monthly?.kind == .monthly)
+}
+
+@Test func windowPreferenceFallsBackWhenRequestedKindMissing() throws {
+    // 只有月窗口，用户偏好周 → 应该回退到月
+    let json = """
+    {"id":3,"result":{"rateLimits":{
+      "primary":{"usedPercent":20,"windowDurationMins":43200,"resetsAt":1787635488},
+      "secondary":null
+    }}}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    let weekly = AppModel.selectWindow(from: snapshot.windows, preference: .weekly)
+    #expect(weekly?.kind == .monthly)
+}
+
+@Test func parseAllWindowsFromByLimitIdMap() throws {
+    let json = """
+    {"id":3,"result":{
+      "rateLimits":{
+        "primary":null,
+        "secondary":null
+      },
+      "rateLimitsByLimitId":{
+        "codex":{
+          "limitName":"Codex 5h",
+          "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1785635488},
+          "secondary":{"usedPercent":40,"windowDurationMins":43200,"resetsAt":1787635488}
+        }
+      }
+    }}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    #expect(snapshot.windows.count == 2)
+    #expect(snapshot.additionalBucketCount == 2)
+    #expect(snapshot.windows.contains(where: { $0.label == "Codex 5h" }))
+}
+
+@Test func parsesResetCredits() throws {
+    let json = """
+    {"id":3,"result":{
+      "rateLimits":{
+        "primary":{"usedPercent":10,"windowDurationMins":43200,"resetsAt":1787635488}
+      },
+      "rateLimitResetCredits":{
+        "availableCount":3,
+        "credits":[
+          {"title":"Next Codex grant","resetsAt":1789000000}
+        ]
+      }
+    }}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    let credits = try #require(snapshot.resetCredits)
+    #expect(credits.availableCount == 3)
+    #expect(credits.nextCreditTitle == "Next Codex grant")
+    #expect(credits.nextCreditResetAt == Date(timeIntervalSince1970: 1789000000))
+}
+
+@Test func toleratesResetCreditsWithoutDetails() throws {
+    let json = """
+    {"id":3,"result":{
+      "rateLimits":{
+        "primary":{"usedPercent":10,"windowDurationMins":43200,"resetsAt":1787635488}
+      },
+      "rateLimitResetCredits":{"availableCount":1}
+    }}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    let credits = try #require(snapshot.resetCredits)
+    #expect(credits.availableCount == 1)
+    #expect(credits.nextCreditTitle == nil)
+}
+
+@Test func parsesBedrockAccountWithCredentialSource() throws {
+    let json = """
+    {"id":2,"result":{"account":{"type":"amazonBedrock","credentialSource":"env"}}}
+    """
+    let info = try #require(QuotaParser.accountInfo(from: Data(json.utf8)))
+    #expect(info.accountType == "amazonBedrock")
+    #expect(info.credentialSource == "env")
+    #expect(info.email == nil)
+    #expect(info.planType == nil)
+    #expect(info.requiresOpenaiAuth == false)
+}
+
+@Test func parsesApiKeyAccountWithNoEmail() throws {
+    let json = """
+    {"id":2,"result":{"account":{"type":"apiKey"}}}
+    """
+    let info = try #require(QuotaParser.accountInfo(from: Data(json.utf8)))
+    #expect(info.accountType == "apiKey")
+    #expect(info.email == nil)
+    #expect(info.planType == nil)
+}
+
+@Test func classifyWindowMinutes() {
+    #expect(QuotaParser.classify(windowMinutes: 300) == .short)
+    #expect(QuotaParser.classify(windowMinutes: 60) == .short)
+    #expect(QuotaParser.classify(windowMinutes: 6 * 24 * 60) == .weekly)
+    #expect(QuotaParser.classify(windowMinutes: 7 * 24 * 60) == .weekly)
+    #expect(QuotaParser.classify(windowMinutes: 8 * 24 * 60) == .weekly)
+    #expect(QuotaParser.classify(windowMinutes: 28 * 24 * 60) == .monthly)
+    #expect(QuotaParser.classify(windowMinutes: 30 * 24 * 60) == .monthly)
+    #expect(QuotaParser.classify(windowMinutes: 32 * 24 * 60) == .monthly)
+    #expect(QuotaParser.classify(windowMinutes: 365 * 24 * 60) == .other)
+    #expect(QuotaParser.classify(windowMinutes: 2 * 24 * 60) == .other)
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["CODEX_QUOTA_LIVE_TEST"] == "1"))
 func readsLiveQuotaThroughSupportedAppServer() async throws {
     let snapshot = try await QuotaProvider().fetch()
     #expect(snapshot.source == .appServer)
-    #expect((0...100).contains(snapshot.remainingPercent))
-    #expect(snapshot.resetsAt > Date())
+    #expect(!snapshot.windows.isEmpty)
+    #expect((0...100).contains(snapshot.windows[0].remainingPercent))
+    #expect(snapshot.windows[0].resetsAt > Date())
 }

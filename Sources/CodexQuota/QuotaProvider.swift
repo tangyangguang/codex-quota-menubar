@@ -1,6 +1,10 @@
 import Foundation
 
 struct QuotaProvider: Sendable {
+    /// 锁定"首次成功的安装"用的 UserDefaults key。
+    /// 锁定后，后续自动模式优先使用该安装，避免多账号场景下定时器在账号间横跳。
+    static let lockedInstallationDefaultsKey = "lockedSuccessfulInstallation"
+
     /// `preferredExecutable` 非空时只读取用户明确选择的安装，绝不静默切换到另一个账号。
     func fetch(preferredExecutable: String? = nil) async throws -> QuotaSnapshot {
         if let preferredExecutable {
@@ -10,17 +14,18 @@ struct QuotaProvider: Sendable {
             return try await runAppServer(installation: Self.installation(for: preferredExecutable))
         }
 
-        var serverError: Error?
-        do {
-            return try await fetchFromAppServer()
-        } catch {
-            serverError = error
-        }
+        // 不再静默回退到 sessionLog：30 秒定时器里悄悄把 3% 替换成几小时前的 26%，
+        // 用户在菜单栏完全感受不到变化。宁可让面板显示错误，也不要用陈旧数据误导。
+        return try await fetchFromAppServer()
+    }
 
-        if let local = try? fetchFromSessionLogs() {
-            return local
+    /// 引导路径：app-server 不可用时，回退到本地会话最后一次写入的 rate_limits。
+    /// 仅供首次启动 / 设置页诊断使用，不进入定时刷新循环。
+    func fetchFromLocalFallback() throws -> QuotaSnapshot {
+        guard let local = try? fetchFromSessionLogs() else {
+            throw QuotaError.noLocalSnapshot
         }
-        throw serverError ?? QuotaError.noLocalSnapshot
+        return local
     }
 
     /// 设置页按需读取所有安装的账号信息；不影响 30 秒刷新策略。
@@ -55,16 +60,35 @@ struct QuotaProvider: Sendable {
             throw QuotaError.noCodexBinary
         }
 
-        // 自动模式保留优先级，并保留首选安装的错误，避免后面的损坏 CLI
-        // 覆盖 ChatGPT 返回的鉴权等更有价值的信息。
+        // 自动模式下，按文件存在顺序逐个尝试。
+        // 关键改动：锁定第一次成功的安装，下一轮仍优先用它；只有它失败时才回退。
+        // 这样能避免在多账号场景下，30 秒定时器在两个账号之间反复横跳、
+        // 把数字在 3% 和 26% 之间抖动的问题。
+        let lockedPath = UserDefaults.standard.string(
+            forKey: Self.lockedInstallationDefaultsKey
+        )
+        let ordered = candidates.sorted { lhs, rhs in
+            // 锁定的安装排第一；其余保持原顺序。
+            if lhs.path == lockedPath { return true }
+            if rhs.path == lockedPath { return false }
+            return false
+        }
+
         var firstError: Error?
-        for installation in candidates {
+        for installation in ordered {
             do {
-                return try await runAppServer(installation: installation)
+                let snapshot = try await runAppServer(installation: installation)
+                UserDefaults.standard.set(
+                    installation.path,
+                    forKey: Self.lockedInstallationDefaultsKey
+                )
+                return snapshot
             } catch {
                 if firstError == nil { firstError = error }
             }
         }
+        // 全部失败时清除锁，避免 lock 卡在一个已损坏的二进制上永远不切。
+        UserDefaults.standard.removeObject(forKey: Self.lockedInstallationDefaultsKey)
         throw firstError ?? QuotaError.noCodexBinary
     }
 
@@ -238,8 +262,10 @@ private final class AppServerOperation: @unchecked Sendable {
         guard process.isRunning else { return }
         process.terminate()
         let pid = process.processIdentifier
+        // @Sendable 闭包不捕获 class 引用，避免 Sendable 警告及潜在 race。
+        // 仅携带 pid 整数，进程是否仍在跑，调用 kill 的 errno 判断。
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-            if process.isRunning {
+            if kill(pid, 0) == 0 {
                 kill(pid, SIGKILL)
             }
         }
@@ -304,6 +330,8 @@ private final class AppServerOperation: @unchecked Sendable {
         identifiedInstallation.accountEmail = info?.email
         identifiedInstallation.planType = info?.planType
         identifiedInstallation.accountType = info?.accountType
+        identifiedInstallation.credentialSource = info?.credentialSource
+        identifiedInstallation.requiresOpenaiAuth = info?.requiresOpenaiAuth ?? false
 
         do {
             let snapshot = try QuotaParser.appServerSnapshot(
@@ -323,12 +351,19 @@ private final class AppServerOperation: @unchecked Sendable {
             return
         }
         finished = true
+        // 在锁内取走 process 引用，后续清理在锁外进行，
+        // 避免在 readabilityHandler 子线程上跨锁调 Apple API。
+        let processToCleanup = process
         lock.unlock()
 
-        (process?.standardOutput as? Pipe)?.fileHandleForReading.readabilityHandler = nil
-        (process?.standardError as? Pipe)?.fileHandleForReading.readabilityHandler = nil
-        if let process, process.isRunning {
-            forceTerminate(process)
+        if let stdout = processToCleanup?.standardOutput as? Pipe {
+            stdout.fileHandleForReading.readabilityHandler = nil
+        }
+        if let stderr = processToCleanup?.standardError as? Pipe {
+            stderr.fileHandleForReading.readabilityHandler = nil
+        }
+        if let processToCleanup, processToCleanup.isRunning {
+            forceTerminate(processToCleanup)
         }
         continuation.resume(with: result)
         keepAlive = nil
