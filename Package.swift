@@ -10,7 +10,8 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "CodexQuota",
-            path: "Sources/CodexQuota"
+            path: "Sources/CodexQuota",
+            linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .testTarget(
             name: "CodexQuotaTests",

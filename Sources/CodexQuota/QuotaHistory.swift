@@ -1,0 +1,387 @@
+import CryptoKit
+import Foundation
+import SQLite3
+
+struct HistoryStream: Identifiable, Equatable, Sendable {
+    let id: String
+    let limitName: String?
+    let role: RateWindowRole
+    let kind: RateWindowKind
+    let windowMinutes: Double
+
+    var displayName: String {
+        if let limitName, !limitName.isEmpty {
+            return role == .primary ? limitName : "\(limitName) · 次级"
+        }
+        let base: String
+        switch kind {
+        case .short: base = "短窗口"
+        case .weekly: base = "周窗口"
+        case .monthly: base = "月窗口"
+        case .other: base = "用量窗口"
+        }
+        return role == .primary ? base : "\(base) · 次级"
+    }
+}
+
+struct HistoryPoint: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let streamID: String
+    let observedAt: Date
+    let remainingPercent: Double
+    let usedPercent: Double
+    let resetsAt: Date
+    let resetObserved: Bool
+}
+
+enum QuotaHistoryError: LocalizedError, Sendable {
+    case open(String)
+    case execute(String)
+    case prepare(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .open(let message): return "无法打开历史数据库：\(message)"
+        case .execute(let message): return "历史数据库操作失败：\(message)"
+        case .prepare(let message): return "历史数据库查询失败：\(message)"
+        }
+    }
+}
+
+private final class SQLiteConnection: @unchecked Sendable {
+    let handle: OpaquePointer
+
+    init(handle: OpaquePointer) {
+        self.handle = handle
+    }
+
+    deinit {
+        sqlite3_close(handle)
+    }
+}
+
+enum HistoryAccountKey {
+    static func make(for installation: CodexInstallation) -> String {
+        let identity: String
+        if let email = installation.accountEmail?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !email.isEmpty {
+            identity = "\(installation.accountType ?? "chatgpt")|\(email.lowercased())"
+        } else {
+            identity = [
+                installation.accountType ?? "unknown",
+                installation.credentialSource ?? "",
+                installation.path
+            ].joined(separator: "|")
+        }
+        let digest = SHA256.hash(data: Data(identity.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+actor QuotaHistoryStore {
+    static var defaultDatabaseURL: URL {
+        let root = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+        return root
+            .appendingPathComponent("CodexQuota", isDirectory: true)
+            .appendingPathComponent("history.sqlite3")
+    }
+
+    private let databaseURL: URL
+    private let connection: SQLiteConnection
+
+    init(databaseURL: URL = QuotaHistoryStore.defaultDatabaseURL) throws {
+        self.databaseURL = databaseURL
+        try FileManager.default.createDirectory(
+            at: databaseURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var opened: OpaquePointer?
+        let result = sqlite3_open_v2(
+            databaseURL.path,
+            &opened,
+            SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+            nil
+        )
+        guard result == SQLITE_OK, let opened else {
+            let message = opened.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "未知错误"
+            if let opened { sqlite3_close(opened) }
+            throw QuotaHistoryError.open(message)
+        }
+        do {
+            try Self.configureAndMigrate(opened)
+        } catch {
+            sqlite3_close(opened)
+            throw error
+        }
+        connection = SQLiteConnection(handle: opened)
+    }
+
+    func record(snapshot: QuotaSnapshot) throws {
+        guard snapshot.source == .appServer,
+              let installation = snapshot.installation,
+              !snapshot.windows.isEmpty
+        else { return }
+        try record(snapshot: snapshot, accountKey: HistoryAccountKey.make(for: installation))
+    }
+
+    func record(snapshot: QuotaSnapshot, accountKey: String) throws {
+        guard snapshot.source == .appServer, !snapshot.windows.isEmpty else { return }
+        let db = try requireDatabase()
+        try Self.execute(db, sql: "BEGIN IMMEDIATE TRANSACTION")
+        do {
+            let insertSnapshot = try Self.prepare(
+                db,
+                sql: """
+                INSERT INTO snapshots(account_key, observed_at, plan_type, source)
+                VALUES (?, ?, ?, ?)
+                """
+            )
+            defer { sqlite3_finalize(insertSnapshot) }
+            Self.bind(accountKey, to: 1, in: insertSnapshot)
+            sqlite3_bind_double(insertSnapshot, 2, snapshot.observedAt.timeIntervalSince1970)
+            Self.bind(snapshot.installation?.planType, to: 3, in: insertSnapshot)
+            Self.bind(snapshot.source.rawValue, to: 4, in: insertSnapshot)
+            try Self.stepDone(db, statement: insertSnapshot)
+            let snapshotID = sqlite3_last_insert_rowid(db)
+
+            let insertWindow = try Self.prepare(
+                db,
+                sql: """
+                INSERT INTO window_samples(
+                    snapshot_id, stream_id, limit_id, limit_name, role, kind,
+                    window_minutes, used_percent, remaining_percent, resets_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """
+            )
+            defer { sqlite3_finalize(insertWindow) }
+            for window in snapshot.windows {
+                sqlite3_reset(insertWindow)
+                sqlite3_clear_bindings(insertWindow)
+                sqlite3_bind_int64(insertWindow, 1, snapshotID)
+                Self.bind(window.streamID, to: 2, in: insertWindow)
+                Self.bind(window.limitID, to: 3, in: insertWindow)
+                Self.bind(window.label, to: 4, in: insertWindow)
+                Self.bind(window.role.rawValue, to: 5, in: insertWindow)
+                Self.bind(window.kind.rawValue, to: 6, in: insertWindow)
+                sqlite3_bind_double(insertWindow, 7, window.windowMinutes)
+                sqlite3_bind_double(insertWindow, 8, window.usedPercent)
+                sqlite3_bind_double(insertWindow, 9, window.remainingPercent)
+                sqlite3_bind_double(insertWindow, 10, window.resetsAt.timeIntervalSince1970)
+                try Self.stepDone(db, statement: insertWindow)
+            }
+            try Self.execute(db, sql: "COMMIT")
+        } catch {
+            try? Self.execute(db, sql: "ROLLBACK")
+            throw error
+        }
+    }
+
+    func streams(accountKey: String) throws -> [HistoryStream] {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(
+            db,
+            sql: """
+            SELECT ws.stream_id, ws.limit_name, ws.role, ws.kind, ws.window_minutes
+            FROM window_samples ws
+            JOIN snapshots s ON s.id = ws.snapshot_id
+            WHERE s.account_key = ?
+            GROUP BY ws.stream_id
+            ORDER BY ws.window_minutes ASC, ws.stream_id ASC
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        var values: [HistoryStream] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard
+                let streamID = Self.text(statement, column: 0),
+                let roleRaw = Self.text(statement, column: 2),
+                let role = RateWindowRole(rawValue: roleRaw),
+                let kindRaw = Self.text(statement, column: 3),
+                let kind = RateWindowKind(rawValue: kindRaw)
+            else { continue }
+            values.append(HistoryStream(
+                id: streamID,
+                limitName: Self.text(statement, column: 1),
+                role: role,
+                kind: kind,
+                windowMinutes: sqlite3_column_double(statement, 4)
+            ))
+        }
+        return values
+    }
+
+    func points(
+        accountKey: String,
+        since: Date,
+        until: Date = Date(),
+        maximumPointsPerStream: Int = 1_500
+    ) throws -> [HistoryPoint] {
+        let db = try requireDatabase()
+        let duration = max(1, until.timeIntervalSince(since))
+        let bucketWidth = max(1, duration / Double(max(1, maximumPointsPerStream)))
+        let statement = try Self.prepare(
+            db,
+            sql: """
+            WITH ranked AS (
+                SELECT
+                    ws.id, ws.stream_id, s.observed_at, ws.remaining_percent,
+                    ws.used_percent, ws.resets_at,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY ws.stream_id,
+                            CAST((s.observed_at - ?) / ? AS INTEGER)
+                        ORDER BY s.observed_at DESC
+                    ) AS row_number
+                FROM window_samples ws
+                JOIN snapshots s ON s.id = ws.snapshot_id
+                WHERE s.account_key = ?
+                  AND s.observed_at >= ?
+                  AND s.observed_at <= ?
+            )
+            SELECT id, stream_id, observed_at, remaining_percent, used_percent, resets_at
+            FROM ranked
+            WHERE row_number = 1
+            ORDER BY observed_at ASC, stream_id ASC
+            """
+        )
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 2, bucketWidth)
+        Self.bind(accountKey, to: 3, in: statement)
+        sqlite3_bind_double(statement, 4, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 5, until.timeIntervalSince1970)
+
+        struct Previous {
+            let remaining: Double
+            let resetsAt: Date
+        }
+        var previousByStream: [String: Previous] = [:]
+        var values: [HistoryPoint] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let streamID = Self.text(statement, column: 1) else { continue }
+            let remaining = sqlite3_column_double(statement, 3)
+            let resetsAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 5))
+            let previous = previousByStream[streamID]
+            let resetObserved = previous.map {
+                abs($0.resetsAt.timeIntervalSince(resetsAt)) > 1 || remaining > $0.remaining + 1
+            } ?? false
+            values.append(HistoryPoint(
+                id: sqlite3_column_int64(statement, 0),
+                streamID: streamID,
+                observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+                remainingPercent: remaining,
+                usedPercent: sqlite3_column_double(statement, 4),
+                resetsAt: resetsAt,
+                resetObserved: resetObserved
+            ))
+            previousByStream[streamID] = Previous(remaining: remaining, resetsAt: resetsAt)
+        }
+        return values
+    }
+
+    func clear(accountKey: String) throws {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(db, sql: "DELETE FROM snapshots WHERE account_key = ?")
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        try Self.stepDone(db, statement: statement)
+    }
+
+    func databaseSizeBytes() -> Int64 {
+        let paths = [databaseURL.path, databaseURL.path + "-wal", databaseURL.path + "-shm"]
+        return paths.reduce(0) { total, path in
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+                  let size = attributes[.size] as? NSNumber
+            else { return total }
+            return total + size.int64Value
+        }
+    }
+
+    private func requireDatabase() throws -> OpaquePointer {
+        connection.handle
+    }
+
+    private static func configureAndMigrate(_ db: OpaquePointer) throws {
+        try execute(db, sql: "PRAGMA journal_mode=WAL")
+        try execute(db, sql: "PRAGMA synchronous=NORMAL")
+        try execute(db, sql: "PRAGMA foreign_keys=ON")
+        try execute(db, sql: """
+            CREATE TABLE IF NOT EXISTS snapshots(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_key TEXT NOT NULL,
+                observed_at REAL NOT NULL,
+                plan_type TEXT,
+                source TEXT NOT NULL
+            )
+            """)
+        try execute(db, sql: """
+            CREATE TABLE IF NOT EXISTS window_samples(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+                stream_id TEXT NOT NULL,
+                limit_id TEXT,
+                limit_name TEXT,
+                role TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                window_minutes REAL NOT NULL,
+                used_percent REAL NOT NULL,
+                remaining_percent REAL NOT NULL,
+                resets_at REAL NOT NULL
+            )
+            """)
+        try execute(
+            db,
+            sql: "CREATE INDEX IF NOT EXISTS snapshots_account_time ON snapshots(account_key, observed_at)"
+        )
+        try execute(
+            db,
+            sql: "CREATE INDEX IF NOT EXISTS samples_snapshot_stream ON window_samples(snapshot_id, stream_id)"
+        )
+        try execute(db, sql: "PRAGMA user_version=1")
+    }
+
+    private static func execute(_ db: OpaquePointer, sql: String) throws {
+        var errorPointer: UnsafeMutablePointer<CChar>?
+        guard sqlite3_exec(db, sql, nil, nil, &errorPointer) == SQLITE_OK else {
+            let message = errorPointer.map { String(cString: $0) }
+                ?? String(cString: sqlite3_errmsg(db))
+            sqlite3_free(errorPointer)
+            throw QuotaHistoryError.execute(message)
+        }
+    }
+
+    private static func prepare(_ db: OpaquePointer, sql: String) throws -> OpaquePointer {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw QuotaHistoryError.prepare(String(cString: sqlite3_errmsg(db)))
+        }
+        return statement
+    }
+
+    private static func stepDone(_ db: OpaquePointer, statement: OpaquePointer) throws {
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    private static func bind(_ value: String?, to index: Int32, in statement: OpaquePointer) {
+        guard let value else {
+            sqlite3_bind_null(statement, index)
+            return
+        }
+        sqlite3_bind_text(statement, index, value, -1, transient)
+    }
+
+    private static func text(_ statement: OpaquePointer, column: Int32) -> String? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL,
+              let pointer = sqlite3_column_text(statement, column)
+        else { return nil }
+        return String(cString: pointer)
+    }
+}
