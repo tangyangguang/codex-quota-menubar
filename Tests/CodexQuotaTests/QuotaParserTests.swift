@@ -111,7 +111,7 @@ import Testing
     #expect(snapshot.windows[1].remainingPercent == 95)
 }
 
-@Test func windowPreferenceAutoPicksMonthlyOverWeekly() throws {
+@Test func windowPreferenceAutoPicksWeeklyBeforeMonthly() throws {
     let json = """
     {"id":3,"result":{"rateLimits":{
       "primary":{"usedPercent":10,"windowDurationMins":10080,"resetsAt":1785635488},
@@ -120,7 +120,7 @@ import Testing
     """
     let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
     let auto = AppModel.selectWindow(from: snapshot.windows, preference: .auto)
-    #expect(auto?.kind == .monthly)
+    #expect(auto?.kind == .weekly)
     let weekly = AppModel.selectWindow(from: snapshot.windows, preference: .weekly)
     #expect(weekly?.kind == .weekly)
     let monthly = AppModel.selectWindow(from: snapshot.windows, preference: .monthly)
@@ -158,8 +158,29 @@ import Testing
     """
     let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
     #expect(snapshot.windows.count == 2)
-    #expect(snapshot.additionalBucketCount == 2)
-    #expect(snapshot.windows.contains(where: { $0.label == "Codex 5h" }))
+    #expect(snapshot.additionalBucketCount == 1)
+    let matching = snapshot.windows.first { $0.limitID == "codex" && $0.role == .primary }
+    #expect(matching?.label == "Codex 5h")
+}
+
+@Test func multiBucketViewDoesNotDuplicateLegacyMirror() throws {
+    let json = """
+    {"id":3,"result":{
+      "rateLimits":{
+        "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1785635488}
+      },
+      "rateLimitsByLimitId":{
+        "codex":{
+          "limitName":"Codex",
+          "primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1785635488}
+        }
+      }
+    }}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    #expect(snapshot.windows.count == 1)
+    #expect(snapshot.additionalBucketCount == 1)
+    #expect(snapshot.windows[0].streamID == "codex:primary:300")
 }
 
 @Test func parsesResetCredits() throws {
@@ -171,7 +192,15 @@ import Testing
       "rateLimitResetCredits":{
         "availableCount":3,
         "credits":[
-          {"title":"Next Codex grant","resetsAt":1789000000}
+          {
+            "id":"credit-1",
+            "resetType":"rate_limit",
+            "status":"available",
+            "title":"Codex reset",
+            "description":"One reset",
+            "grantedAt":1788000000,
+            "expiresAt":1789000000
+          }
         ]
       }
     }}
@@ -179,8 +208,10 @@ import Testing
     let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
     let credits = try #require(snapshot.resetCredits)
     #expect(credits.availableCount == 3)
-    #expect(credits.nextCreditTitle == "Next Codex grant")
-    #expect(credits.nextCreditResetAt == Date(timeIntervalSince1970: 1789000000))
+    #expect(credits.credits.count == 1)
+    #expect(credits.credits[0].title == "Codex reset")
+    #expect(credits.credits[0].grantedAt == Date(timeIntervalSince1970: 1788000000))
+    #expect(credits.credits[0].expiresAt == Date(timeIntervalSince1970: 1789000000))
 }
 
 @Test func toleratesResetCreditsWithoutDetails() throws {
@@ -195,7 +226,7 @@ import Testing
     let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
     let credits = try #require(snapshot.resetCredits)
     #expect(credits.availableCount == 1)
-    #expect(credits.nextCreditTitle == nil)
+    #expect(credits.credits.isEmpty)
 }
 
 @Test func parsesBedrockAccountWithCredentialSource() throws {

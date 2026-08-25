@@ -28,7 +28,7 @@ enum RefreshInterval: Int, CaseIterable, Identifiable {
 }
 
 /// 用户在面板里选的"显示哪个窗口"。
-/// - auto：按当前账号可用的最长周/月窗口选，找不到再退到任何非 short 窗口的最长。
+/// - auto：优先周窗口，其次月/其他长窗口，最后才显示短窗口。
 /// - weekly / monthly：只在该 kind 范围内选；找不到就回退到 auto 逻辑并打 warning。
 enum WindowPreference: String, CaseIterable, Identifiable {
     case auto
@@ -189,7 +189,7 @@ final class AppModel {
     /// 自动模式下会优先展示 short（如 5h），因为主窗口已经是周/月。
     var secondaryWindow: RateWindow? {
         guard let display = displayWindow, let snapshot = displaySnapshot else { return nil }
-        let candidates = snapshot.windows.filter { $0.windowMinutes != display.windowMinutes }
+        let candidates = snapshot.windows.filter { $0.streamID != display.streamID }
         switch display.kind {
         case .short, .weekly, .monthly:
             // 主窗口是长周期，找一个 short（5h）做副窗口
@@ -201,27 +201,21 @@ final class AppModel {
     }
 
     /// 按用户偏好从一组窗口里选一个。
-    /// windows 已按 windowMinutes 降序排好（长 → 短），所以取"第一个匹配项"就是"最长的匹配项"。
-    /// - auto：在 weekly/monthly/other 里取最长的（跳过 short）。
-    /// - weekly / monthly：限定 kind；找不到就回退到"非 short 的最长"，再不行就任意第一个。
+    /// - auto：周 → 月 → 其他长窗口 → 短窗口，保持应用原有“周额度”语义。
+    /// - weekly / monthly：限定 kind；找不到就按 auto 顺序回退。
     /// 标记 nonisolated 是为了让测试（不在 MainActor 上）也能同步调用。
     nonisolated static func selectWindow(from windows: [RateWindow], preference: WindowPreference) -> RateWindow? {
         guard !windows.isEmpty else { return nil }
-        let acceptable: Set<RateWindowKind>
         switch preference {
-        case .auto:
-            acceptable = [.weekly, .monthly, .other]
         case .weekly:
-            acceptable = [.weekly]
+            if let weekly = windows.first(where: { $0.kind == .weekly }) { return weekly }
         case .monthly:
-            acceptable = [.monthly]
+            if let monthly = windows.first(where: { $0.kind == .monthly }) { return monthly }
+        case .auto:
+            break
         }
-        if let first = windows.first(where: { acceptable.contains($0.kind) }) {
-            return first
-        }
-        // 偏好不可用：回退到非 short 窗口里最长的，再不行就任意。
-        if let first = windows.first(where: { $0.kind != .short }) {
-            return first
+        for kind in [RateWindowKind.weekly, .monthly, .other, .short] {
+            if let window = windows.first(where: { $0.kind == kind }) { return window }
         }
         return windows.first
     }

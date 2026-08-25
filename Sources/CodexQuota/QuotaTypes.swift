@@ -83,11 +83,16 @@ struct CodexAccountInfo: Equatable, Sendable {
 /// - 周窗口约 10,080 分钟
 /// - 月窗口约 43,200 分钟
 /// primary/secondary 字段位置不可靠，必须按 windowMinutes 数值判断。
-enum RateWindowKind: String, Sendable, Equatable, CaseIterable {
+enum RateWindowKind: String, Sendable, Equatable, CaseIterable, Codable {
     case short   // < 1.5 天（5h 之类）
     case weekly  // 6 – 8 天
     case monthly // 28 – 32 天
     case other   // 兜底：未知周期
+}
+
+enum RateWindowRole: String, Sendable, Equatable, Codable {
+    case primary
+    case secondary
 }
 
 /// 一个用量窗口的完整信息。
@@ -96,27 +101,44 @@ struct RateWindow: Equatable, Sendable {
     let windowMinutes: Double
     let resetsAt: Date
     let kind: RateWindowKind
+    /// `rateLimitsByLimitId` 的稳定桶 ID；旧兼容视图没有此字段。
+    let limitID: String?
     /// 服务端 `limitName`（如 "Codex 5h"、"Codex Weekly"），没有就为 nil。
     let label: String?
-    /// 该窗口来自 `primary` / `secondary` / `rateLimitsByLimitId[id]`，便于 UI 标注来源。
-    let origin: String
+    let role: RateWindowRole
 
     var remainingPercent: Double {
         min(100.0, max(0.0, 100.0 - usedPercent))
     }
+
+    /// 历史曲线使用的稳定标识。同一桶的 primary / secondary 必须分开。
+    var streamID: String {
+        let bucket = limitID ?? "legacy"
+        return "\(bucket):\(role.rawValue):\(Int(windowMinutes.rounded()))"
+    }
 }
 
-/// `rateLimitResetCredits` 摘要：服务端的"重置时补充 credit"信息。
+/// 服务端返回的可用额度重置券详情。应用只读展示，不调用消费接口。
+struct ResetCreditDetail: Equatable, Sendable {
+    let id: String
+    let resetType: String
+    let status: String
+    let title: String?
+    let description: String?
+    let grantedAt: Date
+    let expiresAt: Date?
+}
+
 struct ResetCreditInfo: Equatable, Sendable {
+    /// 详情列表可能被截断，因此总数以此字段为准。
     let availableCount: Int
-    let nextCreditTitle: String?
-    let nextCreditResetAt: Date?
+    let credits: [ResetCreditDetail]
 }
 
 struct QuotaSnapshot: Equatable, Sendable {
     /// 按窗口长度降序排好的所有窗口（长 → 短）。
     let windows: [RateWindow]
-    /// `rateLimitsByLimitId` 里的桶数量（不含 primary/secondary）。
+    /// `rateLimitsByLimitId` 中成功解析出的真实桶数量。
     let additionalBucketCount: Int
     /// `rateLimitResetCredits` 摘要，没有就 nil。
     let resetCredits: ResetCreditInfo?

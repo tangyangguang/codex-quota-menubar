@@ -174,8 +174,8 @@ struct PopoverView: View {
                 )
                 if model.displaySnapshot?.additionalBucketCount ?? 0 > 0 {
                     detailRow(
-                        label: "配额桶",
-                        value: "\(model.displaySnapshot?.additionalBucketCount ?? 0) 个额外"
+                        label: "配额组",
+                        value: "\(model.displaySnapshot?.additionalBucketCount ?? 0) 个"
                     )
                 }
             }

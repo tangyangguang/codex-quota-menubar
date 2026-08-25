@@ -130,48 +130,92 @@ enum QuotaParser {
 
     // MARK: - 窗口解析
 
-    /// 把 primary / secondary / rateLimitsByLimitId 桶合并成一个数组，按 windowMinutes 降序。
-    /// 返回的元组第二个值是"额外桶数量"（不含 primary/secondary），用于 UI 提示。
+    /// `rateLimits` 是兼容单桶视图，可能完整镜像 `rateLimitsByLimitId` 中的一个桶。
+    /// 多桶视图只要能解析出窗口，就以它为唯一来源；否则才回退到兼容视图，避免重复曲线。
     private static func parseAllWindows(
         rateLimits: [String: Any]?,
         rateLimitsByLimitId: [String: Any]?
     ) -> ([RateWindow], Int) {
-        var windows: [RateWindow] = []
+        var bucketWindows: [RateWindow] = []
+        var bucketCount = 0
+        if let byID = rateLimitsByLimitId {
+            for (limitID, value) in byID.sorted(by: { $0.key < $1.key }) {
+                guard let bucket = value as? [String: Any] else { continue }
+                let limitName = bucket["limitName"] as? String
+                var parsed: [RateWindow] = []
+                if let primary = bucket["primary"] as? [String: Any],
+                   let window = parseWindow(
+                    primary,
+                    camelCase: true,
+                    limitID: limitID,
+                    role: .primary,
+                    limitName: limitName
+                   ) {
+                    parsed.append(window)
+                }
+                if let secondary = bucket["secondary"] as? [String: Any],
+                   let window = parseWindow(
+                    secondary,
+                    camelCase: true,
+                    limitID: limitID,
+                    role: .secondary,
+                    limitName: limitName
+                   ) {
+                    parsed.append(window)
+                }
+                if !parsed.isEmpty {
+                    bucketCount += 1
+                    bucketWindows.append(contentsOf: parsed)
+                }
+            }
+        }
+        if !bucketWindows.isEmpty {
+            bucketWindows.sort(by: windowSort)
+            return (bucketWindows, bucketCount)
+        }
+
+        var legacyWindows: [RateWindow] = []
         if let rateLimits {
             if let primary = rateLimits["primary"] as? [String: Any],
-               let window = parseWindow(primary, camelCase: true, origin: "primary", limitName: nil) {
-                windows.append(window)
+               let window = parseWindow(
+                primary,
+                camelCase: true,
+                limitID: nil,
+                role: .primary,
+                limitName: rateLimits["limitName"] as? String
+               ) {
+                legacyWindows.append(window)
             }
             if let secondary = rateLimits["secondary"] as? [String: Any],
-               let window = parseWindow(secondary, camelCase: true, origin: "secondary", limitName: nil) {
-                windows.append(window)
+               let window = parseWindow(
+                secondary,
+                camelCase: true,
+                limitID: nil,
+                role: .secondary,
+                limitName: rateLimits["limitName"] as? String
+               ) {
+                legacyWindows.append(window)
             }
         }
-        var additional = 0
-        if let byId = rateLimitsByLimitId {
-            for (limitId, value) in byId {
-                guard let dict = value as? [String: Any] else { continue }
-                let limitName = dict["limitName"] as? String
-                if let primary = dict["primary"] as? [String: Any],
-                   let window = parseWindow(primary, camelCase: true, origin: "limit:\(limitId)", limitName: limitName) {
-                    windows.append(window)
-                    additional += 1
-                }
-                if let secondary = dict["secondary"] as? [String: Any],
-                   let window = parseWindow(secondary, camelCase: true, origin: "limit:\(limitId)", limitName: limitName) {
-                    windows.append(window)
-                    additional += 1
-                }
-            }
+        legacyWindows.sort(by: windowSort)
+        return (legacyWindows, 0)
+    }
+
+    private static func windowSort(_ lhs: RateWindow, _ rhs: RateWindow) -> Bool {
+        if lhs.windowMinutes != rhs.windowMinutes {
+            return lhs.windowMinutes > rhs.windowMinutes
         }
-        windows.sort { $0.windowMinutes > $1.windowMinutes }
-        return (windows, additional)
+        if lhs.limitID != rhs.limitID {
+            return (lhs.limitID ?? "") < (rhs.limitID ?? "")
+        }
+        return lhs.role.rawValue < rhs.role.rawValue
     }
 
     private static func parseWindow(
         _ value: [String: Any]?,
         camelCase: Bool,
-        origin: String,
+        limitID: String?,
+        role: RateWindowRole,
         limitName: String?
     ) -> RateWindow? {
         guard let value else { return nil }
@@ -197,48 +241,41 @@ enum QuotaParser {
             windowMinutes: duration,
             resetsAt: Date(timeIntervalSince1970: reset),
             kind: classify(windowMinutes: duration),
+            limitID: limitID,
             label: serverLabel,
-            origin: origin
+            role: role
         )
     }
 
     private static func parseResetCredits(_ value: [String: Any]?) -> ResetCreditInfo? {
         guard let value else { return nil }
-        // schema 里两种命名都出现过，优先驼峰。
         let count: Int? = {
             if let n = value["availableCount"] as? NSNumber { return n.intValue }
-            if let n = value["available_count"] as? NSNumber { return n.intValue }
             if let s = value["availableCount"] as? String { return Int(s) }
-            if let s = value["available_count"] as? String { return Int(s) }
             return nil
         }()
         guard let count else { return nil }
 
-        // 详情数组里可能含 title / reset 信息；只取第一个用作"下一个 credit 提示"。
-        var nextTitle: String?
-        var nextReset: Date?
-        if let details = value["credits"] as? [[String: Any]] ?? value["details"] as? [[String: Any]] {
-            for detail in details {
-                if nextTitle == nil {
-                    nextTitle = (detail["title"] as? String) ?? (detail["name"] as? String)
-                }
-                if nextReset == nil {
-                    if let ts = detail["resetsAt"] as? NSNumber {
-                        nextReset = Date(timeIntervalSince1970: ts.doubleValue)
-                    } else if let ts = detail["reset_at"] as? NSNumber {
-                        nextReset = Date(timeIntervalSince1970: ts.doubleValue)
-                    } else if let s = detail["resetsAt"] as? String, let d = parseISO8601(s) {
-                        nextReset = d
-                    }
-                }
-                if nextTitle != nil && nextReset != nil { break }
-            }
+        let credits: [ResetCreditDetail] = (value["credits"] as? [[String: Any]] ?? []).compactMap { detail in
+            guard
+                let id = detail["id"] as? String,
+                let resetType = detail["resetType"] as? String,
+                let status = detail["status"] as? String,
+                let grantedTimestamp = number(detail["grantedAt"]),
+                grantedTimestamp > 0
+            else { return nil }
+            let expiresTimestamp = number(detail["expiresAt"])
+            return ResetCreditDetail(
+                id: id,
+                resetType: resetType,
+                status: status,
+                title: detail["title"] as? String,
+                description: detail["description"] as? String,
+                grantedAt: Date(timeIntervalSince1970: grantedTimestamp),
+                expiresAt: expiresTimestamp.map(Date.init(timeIntervalSince1970:))
+            )
         }
-        return ResetCreditInfo(
-            availableCount: count,
-            nextCreditTitle: nextTitle,
-            nextCreditResetAt: nextReset
-        )
+        return ResetCreditInfo(availableCount: count, credits: credits)
     }
 
     // MARK: - 工具
