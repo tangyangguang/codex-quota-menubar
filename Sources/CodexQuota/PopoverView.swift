@@ -138,7 +138,7 @@ struct PopoverView: View {
                         .font(.title2)
                         .foregroundStyle(.secondary)
                 }
-                Text("\(WindowKindDisplay.subtitle(for: window, preference: model.windowPreference)) · \(Self.timeRemaining(until: window.resetsAt))后重置")
+                Text("\(WindowKindDisplay.subtitle(for: window)) · \(Self.timeRemaining(until: window.resetsAt))后重置")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -650,11 +650,7 @@ struct PopoverView: View {
     }
 
     private static func windowDisplayName(_ window: RateWindow) -> String {
-        if let label = window.label, !label.isEmpty {
-            return window.role == .primary ? label : "\(label) · 次级"
-        }
-        let base = "\(WindowKindDisplay.shortLabel(for: window.kind))窗口"
-        return window.role == .primary ? base : "\(base) · 次级"
+        window.displayName
     }
 
     private static func timeRemaining(until date: Date, now: Date = Date()) -> String {
@@ -682,33 +678,9 @@ struct PopoverView: View {
     }
 }
 
-/// 集中处理窗口 kind 在 UI 文案中的渲染。
 enum WindowKindDisplay {
-    static func shortLabel(for kind: RateWindowKind) -> String {
-        switch kind {
-        case .short: return "短窗口"
-        case .weekly: return "周"
-        case .monthly: return "月"
-        case .other: return "用量"
-        }
-    }
-
-    /// 大数字下方的副标题。
-    /// - 服务端提供了 `label`（如 "Codex 5h"）就优先用。
-    /// - 否则按 kind 渲染中文。
-    /// - 用户偏好是 weekly / monthly 但被回退时，副标题会注明实际生效的窗口。
-    static func subtitle(for window: RateWindow, preference: WindowPreference) -> String {
-        let base: String
-        if let label = window.label, !label.isEmpty {
-            base = "\(label) 剩余"
-        } else {
-            switch window.kind {
-            case .short: return "短窗口剩余"
-            case .weekly: return "周度剩余"
-            case .monthly: return "月度剩余"
-            case .other: return "用量剩余"
-            }
-        }
-        return "\(base)"
+    /// 大数字下方同时显示服务端名称和实际周期，不暴露 primary / secondary 协议槽位。
+    static func subtitle(for window: RateWindow) -> String {
+        "\(window.displayName)剩余"
     }
 }

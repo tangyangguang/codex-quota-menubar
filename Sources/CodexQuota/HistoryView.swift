@@ -25,6 +25,7 @@ struct HistoryView: View {
     @State private var visibleStreamIDs: Set<String> = []
     @State private var selectedDate: Date?
     @State private var focusesYAxis = true
+    @State private var rawFilter: RawHistoryFilter = .all
     @State private var isLoadingMoreRaw = false
 
     private struct LoadRequest: Hashable {
@@ -44,8 +45,28 @@ struct HistoryView: View {
         model.historyPoints.filter { visibleStreamIDs.contains($0.streamID) }
     }
 
+    private var streamsByID: [String: HistoryStream] {
+        Dictionary(uniqueKeysWithValues: model.historyStreams.map { ($0.id, $0) })
+    }
+
     private var streamNames: [String: String] {
-        Dictionary(uniqueKeysWithValues: model.historyStreams.map { ($0.id, $0.displayName) })
+        streamsByID.mapValues(\.displayName)
+    }
+
+    private var filteredRawSamples: [RawHistorySample] {
+        model.historyRawSamples.filter {
+            rawFilter.includes(streamID: $0.streamID, streamsByID: streamsByID)
+        }
+    }
+
+    private var availableRawKinds: [RateWindowKind] {
+        [.short, .weekly, .monthly, .other].filter { kind in
+            model.historyStreams.contains { $0.kind == kind }
+        }
+    }
+
+    private var availableRawStreamNames: [String] {
+        Array(Set(model.historyStreams.map(\.displayName))).sorted()
     }
 
     private var chartXAxisDates: [Date] {
@@ -100,6 +121,18 @@ struct HistoryView: View {
             let available = Set(ids)
             if visibleStreamIDs.isEmpty || !visibleStreamIDs.isSubset(of: available) {
                 visibleStreamIDs = available
+            }
+            if !available.isEmpty {
+                switch rawFilter {
+                case .all:
+                    break
+                case .kind(let kind) where availableRawKinds.contains(kind):
+                    break
+                case .streamName(let name) where availableRawStreamNames.contains(name):
+                    break
+                default:
+                    rawFilter = .all
+                }
             }
         }
         .onAppear {
@@ -425,7 +458,32 @@ struct HistoryView: View {
                 Text("每一行都是一次成功刷新中的一个额度窗口；同一记录时间出现多行是正常的。失败、休眠和应用未运行期间没有额度样本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Table(model.historyRawSamples) {
+                HStack(spacing: 10) {
+                    Picker("筛选", selection: $rawFilter) {
+                        Text("全部窗口").tag(RawHistoryFilter.all)
+                        Section("按周期") {
+                            ForEach(availableRawKinds, id: \.self) { kind in
+                                Text(Self.rawKindFilterName(kind)).tag(RawHistoryFilter.kind(kind))
+                            }
+                        }
+                        Section("按具体额度") {
+                            ForEach(availableRawStreamNames, id: \.self) { name in
+                                Text(name).tag(RawHistoryFilter.streamName(name))
+                            }
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(width: 280, alignment: .leading)
+                    if rawFilter != .all {
+                        Button("清除筛选") { rawFilter = .all }
+                            .buttonStyle(.link)
+                    }
+                    Spacer()
+                    Text("显示 \(filteredRawSamples.count) 条")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Table(filteredRawSamples) {
                     TableColumn("记录时间") { sample in
                         Text(Self.timestampFormatter.string(from: sample.observedAt))
                             .monospacedDigit()
@@ -434,7 +492,7 @@ struct HistoryView: View {
                     TableColumn("额度窗口") { sample in
                         Text(streamName(sample.streamID))
                     }
-                    .width(min: 130, ideal: 180)
+                    .width(min: 160, ideal: 220)
                     TableColumn("剩余") { sample in
                         Text(QuotaSnapshot.format(percent: sample.remainingPercent) + "%")
                             .monospacedDigit()
@@ -453,7 +511,9 @@ struct HistoryView: View {
                 }
                 .frame(minHeight: 300)
                 HStack {
-                    Text("已载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条")
+                    Text(rawFilter == .all
+                        ? "已载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条"
+                        : "当前已载入范围显示 \(filteredRawSamples.count) 条 · 共载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -488,6 +548,15 @@ struct HistoryView: View {
 
     private func streamName(_ streamID: String) -> String {
         streamNames[streamID] ?? streamID
+    }
+
+    private static func rawKindFilterName(_ kind: RateWindowKind) -> String {
+        switch kind {
+        case .short: return "全部短周期窗口"
+        case .weekly: return "全部周窗口"
+        case .monthly: return "全部月窗口"
+        case .other: return "全部其他周期窗口"
+        }
     }
 
     private static func durationText(_ interval: TimeInterval) -> String {

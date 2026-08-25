@@ -164,7 +164,20 @@ private func historySnapshot(
         maximumPointsPerStream: 100
     )
     #expect(streams.count == 1)
-    #expect(streams[0].displayName == "Codex Weekly")
+    #expect(streams[0].displayName == "Codex Weekly · 周窗口")
+    let streamsByID = Dictionary(uniqueKeysWithValues: streams.map { ($0.id, $0) })
+    #expect(RawHistoryFilter.kind(.weekly).includes(
+        streamID: streams[0].id,
+        streamsByID: streamsByID
+    ))
+    #expect(!RawHistoryFilter.kind(.short).includes(
+        streamID: streams[0].id,
+        streamsByID: streamsByID
+    ))
+    #expect(RawHistoryFilter.streamName("Codex Weekly · 周窗口").includes(
+        streamID: streams[0].id,
+        streamsByID: streamsByID
+    ))
     #expect(points.count == 2)
     #expect(points.allSatisfy { $0.remainingPercent == 80 })
 

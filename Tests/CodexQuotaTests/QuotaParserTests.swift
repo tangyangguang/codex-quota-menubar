@@ -161,6 +161,10 @@ import Testing
     #expect(snapshot.additionalBucketCount == 1)
     let matching = snapshot.windows.first { $0.limitID == "codex" && $0.role == .primary }
     #expect(matching?.label == "Codex 5h")
+    #expect(matching?.displayName == "Codex 5h · 5 小时窗口")
+    let secondary = snapshot.windows.first { $0.limitID == "codex" && $0.role == .secondary }
+    #expect(secondary?.displayName == "Codex 5h · 月窗口")
+    #expect(!snapshot.windows.contains { $0.displayName.contains("次级") })
 }
 
 @Test func multiBucketViewDoesNotDuplicateLegacyMirror() throws {

@@ -83,7 +83,7 @@ struct CodexAccountInfo: Equatable, Sendable {
 /// - 周窗口约 10,080 分钟
 /// - 月窗口约 43,200 分钟
 /// primary/secondary 字段位置不可靠，必须按 windowMinutes 数值判断。
-enum RateWindowKind: String, Sendable, Equatable, CaseIterable, Codable {
+enum RateWindowKind: String, Sendable, Equatable, Hashable, CaseIterable, Codable {
     case short   // < 1.5 天（5h 之类）
     case weekly  // 6 – 8 天
     case monthly // 28 – 32 天
@@ -91,8 +91,31 @@ enum RateWindowKind: String, Sendable, Equatable, CaseIterable, Codable {
 }
 
 enum RateWindowRole: String, Sendable, Equatable, Codable {
+    // app-server 的协议槽位，仅用于保持数据流稳定，不直接作为用户可见名称。
     case primary
     case secondary
+}
+
+extension RateWindowKind {
+    /// 用户可理解的实际窗口周期。primary / secondary 只是协议字段，周期以分钟数为准。
+    func displayName(windowMinutes: Double) -> String {
+        switch self {
+        case .weekly:
+            return "周窗口"
+        case .monthly:
+            return "月窗口"
+        case .short, .other:
+            let days = windowMinutes / (24 * 60)
+            if days >= 1, abs(days - days.rounded()) < 0.001 {
+                return "\(Int(days.rounded())) 天窗口"
+            }
+            let hours = windowMinutes / 60
+            if abs(hours - hours.rounded()) < 0.001 {
+                return "\(Int(hours.rounded())) 小时窗口"
+            }
+            return "\(Int(windowMinutes.rounded())) 分钟窗口"
+        }
+    }
 }
 
 /// 一个用量窗口的完整信息。
@@ -109,6 +132,12 @@ struct RateWindow: Equatable, Sendable {
 
     var remainingPercent: Double {
         min(100.0, max(0.0, 100.0 - usedPercent))
+    }
+
+    var displayName: String {
+        let period = kind.displayName(windowMinutes: windowMinutes)
+        guard let label, !label.isEmpty else { return period }
+        return "\(label) · \(period)"
     }
 
     /// 历史曲线使用的稳定标识。同一桶的 primary / secondary 必须分开。

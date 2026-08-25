@@ -10,17 +10,24 @@ struct HistoryStream: Identifiable, Equatable, Sendable {
     let windowMinutes: Double
 
     var displayName: String {
-        if let limitName, !limitName.isEmpty {
-            return role == .primary ? limitName : "\(limitName) · 次级"
+        let period = kind.displayName(windowMinutes: windowMinutes)
+        guard let limitName, !limitName.isEmpty else { return period }
+        return "\(limitName) · \(period)"
+    }
+}
+
+enum RawHistoryFilter: Hashable, Sendable {
+    case all
+    case kind(RateWindowKind)
+    case streamName(String)
+
+    func includes(streamID: String, streamsByID: [String: HistoryStream]) -> Bool {
+        guard let stream = streamsByID[streamID] else { return self == .all }
+        switch self {
+        case .all: return true
+        case .kind(let kind): return stream.kind == kind
+        case .streamName(let name): return stream.displayName == name
         }
-        let base: String
-        switch kind {
-        case .short: base = "短窗口"
-        case .weekly: base = "周窗口"
-        case .monthly: base = "月窗口"
-        case .other: base = "用量窗口"
-        }
-        return role == .primary ? base : "\(base) · 次级"
     }
 }
 
