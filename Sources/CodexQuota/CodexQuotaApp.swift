@@ -28,5 +28,10 @@ struct CodexQuotaApp: App {
             .accessibilityLabel("Codex 额度 \(model.menuBarLiveText)")
         }
         .menuBarExtraStyle(.window)
+
+        Window("额度历史", id: "history") {
+            HistoryView(model: model)
+        }
+        .defaultSize(width: 760, height: 480)
     }
 }

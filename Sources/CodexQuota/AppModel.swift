@@ -71,7 +71,15 @@ final class AppModel {
     private(set) var errorMessage: String?
     private(set) var installations: [CodexInstallation]
     private(set) var isInspectingInstallations = false
+    private(set) var historyStreams: [HistoryStream] = []
+    private(set) var historyPoints: [HistoryPoint] = []
+    private(set) var recentHistoryPoints: [HistoryPoint] = []
+    private(set) var historyDatabaseSizeBytes: Int64 = 0
+    private(set) var historyErrorMessage: String?
+    private(set) var isLoadingHistory = false
+    private(set) var historyRevision = 0
     private let provider = QuotaProvider()
+    @ObservationIgnored private let historyStore: QuotaHistoryStore?
     @ObservationIgnored private var automaticRefreshTimer: DispatchSourceTimer?
     @ObservationIgnored private var automaticRefreshActivity: NSObjectProtocol?
     @ObservationIgnored private var isAsleep = false
@@ -103,9 +111,12 @@ final class AppModel {
                     forKey: Self.selectedInstallationDefaultsKey
                 )
             }
-            // 切账号后，旧的 lastReliableSnapshot 不再适用，先清掉，
-            // 本轮 refresh 拿到新账号的实时值后再回填。
+            // 切账号后清掉上一账号的快照和历史视图，避免短暂混显。
+            snapshot = nil
             lastReliableSnapshot = nil
+            historyStreams = []
+            historyPoints = []
+            recentHistoryPoints = []
             refresh()
         }
     }
@@ -115,6 +126,7 @@ final class AppModel {
         didSet {
             guard oldValue != windowPreference else { return }
             UserDefaults.standard.set(windowPreference.rawValue, forKey: Self.windowPreferenceDefaultsKey)
+            reloadRecentHistory()
         }
     }
 
@@ -122,6 +134,7 @@ final class AppModel {
         let stored = UserDefaults.standard.integer(forKey: Self.refreshIntervalDefaultsKey)
         refreshInterval = RefreshInterval(rawValue: stored) ?? .default
         installations = QuotaProvider.availableInstallations()
+        historyStore = try? QuotaHistoryStore()
         selectedInstallationID = UserDefaults.standard.string(
             forKey: Self.selectedInstallationDefaultsKey
         ) ?? ""
@@ -158,9 +171,6 @@ final class AppModel {
         }
     }
 
-    /// 实际"已生效"的窗口选择（处理回退后），用于副标题等显示。
-    var effectiveWindowKind: RateWindowKind? { displayWindow?.kind }
-
     /// 是否在用陈旧数据展示（当前轮次刷新失败/未取到，只能显示上次成功的值）。
     var isShowingStaleData: Bool {
         displaySnapshot != nil && snapshot?.source != .appServer
@@ -182,22 +192,6 @@ final class AppModel {
         if let snapshot, snapshot.source == .sessionLog { return true }
         if isShowingStaleData { return true }
         return false
-    }
-
-    /// 当前账号的"副窗口"：跟 `displayWindow` 不在一个 kind、且不是 short 的最长一个。
-    /// 用于"选了月也展示 5h 窗口"这种集中显示。
-    /// 自动模式下会优先展示 short（如 5h），因为主窗口已经是周/月。
-    var secondaryWindow: RateWindow? {
-        guard let display = displayWindow, let snapshot = displaySnapshot else { return nil }
-        let candidates = snapshot.windows.filter { $0.streamID != display.streamID }
-        switch display.kind {
-        case .short, .weekly, .monthly:
-            // 主窗口是长周期，找一个 short（5h）做副窗口
-            if let short = candidates.first(where: { $0.kind == .short }) { return short }
-        case .other:
-            break
-        }
-        return candidates.first
     }
 
     /// 按用户偏好从一组窗口里选一个。
@@ -237,6 +231,7 @@ final class AppModel {
                 // sessionLog 路径不污染 lastReliableSnapshot。
                 if value.source == .appServer {
                     lastReliableSnapshot = value
+                    recordHistory(value)
                 }
                 // app-server 成功时 isStale==false，此处 errorMessage 一定为 nil。
                 // sessionLog 已不再走这条路径，保留判断仅作防御。
@@ -249,6 +244,100 @@ final class AppModel {
                 refreshRequestedWhileBusy = false
                 refresh()
             }
+        }
+    }
+
+    var currentHistoryAccountKey: String? {
+        guard let installation = displaySnapshot?.installation else { return nil }
+        return HistoryAccountKey.make(for: installation)
+    }
+
+    var historyDatabaseSizeText: String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        return formatter.string(fromByteCount: historyDatabaseSizeBytes)
+    }
+
+    func loadHistory(range: HistoryRange) async {
+        guard let historyStore, let accountKey = currentHistoryAccountKey else {
+            historyStreams = []
+            historyPoints = []
+            return
+        }
+        isLoadingHistory = true
+        defer { isLoadingHistory = false }
+        do {
+            let now = Date()
+            let earliest = try await historyStore.earliestDate(accountKey: accountKey)
+            let start = range.startDate(now: now, earliest: earliest)
+            historyStreams = try await historyStore.streams(accountKey: accountKey)
+            historyPoints = try await historyStore.points(
+                accountKey: accountKey,
+                since: start,
+                until: now
+            )
+            historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
+            historyErrorMessage = nil
+        } catch {
+            historyErrorMessage = error.localizedDescription
+        }
+    }
+
+    func clearCurrentAccountHistory() async {
+        guard let historyStore, let accountKey = currentHistoryAccountKey else { return }
+        do {
+            try await historyStore.clear(accountKey: accountKey)
+            historyStreams = []
+            historyPoints = []
+            recentHistoryPoints = []
+            historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
+            historyRevision += 1
+            historyErrorMessage = nil
+        } catch {
+            historyErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func recordHistory(_ value: QuotaSnapshot) {
+        guard let historyStore else {
+            historyErrorMessage = "历史数据库不可用"
+            return
+        }
+        Task {
+            do {
+                try await historyStore.record(snapshot: value)
+                historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
+                historyRevision += 1
+                historyErrorMessage = nil
+                await loadRecentHistory()
+            } catch {
+                historyErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func reloadRecentHistory() {
+        Task { await loadRecentHistory() }
+    }
+
+    private func loadRecentHistory() async {
+        guard
+            let historyStore,
+            let accountKey = currentHistoryAccountKey,
+            let streamID = displayWindow?.streamID
+        else {
+            recentHistoryPoints = []
+            return
+        }
+        do {
+            let values = try await historyStore.points(
+                accountKey: accountKey,
+                since: Date().addingTimeInterval(-24 * 60 * 60),
+                maximumPointsPerStream: 180
+            )
+            recentHistoryPoints = values.filter { $0.streamID == streamID }
+        } catch {
+            historyErrorMessage = error.localizedDescription
         }
     }
 

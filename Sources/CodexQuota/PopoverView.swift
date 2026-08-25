@@ -1,21 +1,17 @@
 import AppKit
+import Charts
 import SwiftUI
 
 struct PopoverView: View {
+    @Environment(\.openWindow) private var openWindow
     @Bindable var model: AppModel
     @State private var isShowingSettings = false
+    @State private var isConfirmingHistoryClear = false
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "M月d日 E HH:mm"
-        return formatter
-    }()
-
-    private static let shortDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日 HH:mm"
         return formatter
     }()
 
@@ -42,7 +38,18 @@ struct PopoverView: View {
             }
         }
         .padding(20)
-        .frame(width: 320)
+        .frame(width: 360)
+        .confirmationDialog(
+            "清空当前账号的全部额度历史？",
+            isPresented: $isConfirmingHistoryClear
+        ) {
+            Button("清空历史", role: .destructive) {
+                Task { await model.clearCurrentAccountHistory() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("此操作不可撤销，不会影响 Codex 登录态或服务端额度。")
+        }
     }
 
     // MARK: - 主页面
@@ -52,8 +59,10 @@ struct PopoverView: View {
             headerBar
             identityCard
             bigQuota
+            windowOverviewSection
+            resetCreditsSection
+            trendSection
             quotaDetailsSection
-            resetPlanSection
             statusSection
             Divider()
             footer
@@ -128,7 +137,7 @@ struct PopoverView: View {
                         .font(.title2)
                         .foregroundStyle(.secondary)
                 }
-                Text(WindowKindDisplay.subtitle(for: window, preference: model.windowPreference))
+                Text("\(WindowKindDisplay.subtitle(for: window, preference: model.windowPreference)) · \(Self.timeRemaining(until: window.resetsAt))后重置")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -172,37 +181,89 @@ struct PopoverView: View {
                     label: "登录方式",
                     value: AccountProvider(raw: installation.accountType).displayName
                 )
-                if model.displaySnapshot?.additionalBucketCount ?? 0 > 0 {
-                    detailRow(
-                        label: "配额组",
-                        value: "\(model.displaySnapshot?.additionalBucketCount ?? 0) 个"
-                    )
+            }
+        }
+    }
+
+    // MARK: - 窗口与重置券
+
+    @ViewBuilder
+    private var windowOverviewSection: some View {
+        if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionHeader("额度窗口")
+                ForEach(snapshot.windows, id: \.streamID) { window in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(Self.windowDisplayName(window))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(QuotaSnapshot.format(percent: window.remainingPercent))%")
+                            .fontWeight(window.streamID == model.displayWindow?.streamID ? .semibold : .regular)
+                            .monospacedDigit()
+                        Text("· \(Self.timeRemaining(until: window.resetsAt))")
+                            .foregroundStyle(.tertiary)
+                    }
+                    .font(.system(size: 12))
+                    .help("\(Self.dateFormatter.string(from: window.resetsAt)) 重置 · \(Self.windowLengthText(minutes: window.windowMinutes))")
                 }
             }
         }
     }
 
-    // MARK: - 重置计划
+    @ViewBuilder
+    private var resetCreditsSection: some View {
+        if let credits = model.displaySnapshot?.resetCredits, credits.availableCount > 0 {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionHeader("额度重置券")
+                detailRow(label: "可用数量", value: "\(credits.availableCount)")
+                if let expiry = credits.credits.compactMap(\.expiresAt).min() {
+                    detailRow(label: "最早到期", value: Self.dateFormatter.string(from: expiry))
+                }
+                if credits.credits.count < credits.availableCount {
+                    Text("服务仅返回了部分详情，可用总数以服务端计数为准。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
 
     @ViewBuilder
-    private var resetPlanSection: some View {
-        if let window = model.displayWindow {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("重置计划")
-                detailRow(
-                    label: "\(WindowKindDisplay.shortLabel(for: window.kind))后重置",
-                    value: Self.dateFormatter.string(from: window.resetsAt)
-                )
-                detailRow(
-                    label: "窗口长度",
-                    value: Self.windowLengthText(minutes: window.windowMinutes)
-                )
-                if let secondary = model.secondaryWindow {
-                    detailRow(
-                        label: "\(WindowKindDisplay.shortLabel(for: secondary.kind))窗口",
-                        value: "\(QuotaSnapshot.format(percent: secondary.remainingPercent))% 剩余 · \(Self.shortDateFormatter.string(from: secondary.resetsAt))"
+    private var trendSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("24 小时趋势")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .tracking(0.5)
+                Spacer()
+                Button("查看历史") { openWindow(id: "history") }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.tint)
+            }
+            if model.recentHistoryPoints.count >= 2 {
+                Chart(model.recentHistoryPoints) { point in
+                    LineMark(
+                        x: .value("时间", point.observedAt),
+                        y: .value("剩余", point.remainingPercent)
                     )
+                    .interpolationMethod(.stepEnd)
+                    .foregroundStyle(.tint)
                 }
+                .chartYScale(domain: 0...100)
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
+                .frame(height: 52)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+            } else {
+                Text("历史正在累积，成功刷新两次后显示趋势。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
             }
         }
     }
@@ -259,6 +320,11 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack {
+            Button("历史") { openWindow(id: "history") }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .font(.callout)
+                .foregroundStyle(.secondary)
             Spacer()
             Button("退出") {
                 NSApplication.shared.terminate(nil)
@@ -338,6 +404,34 @@ struct PopoverView: View {
                 Text("选定后只读取该安装，不会静默切换到其他账号。")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+            }
+
+            Divider()
+
+            // 历史存储
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("额度历史")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(model.historyDatabaseSizeText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Text("每次实时刷新成功后记录；原始数据不自动删除。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                HStack {
+                    Button("查看历史") { openWindow(id: "history") }
+                    Spacer()
+                    Button("清空当前账号历史", role: .destructive) {
+                        isConfirmingHistoryClear = true
+                    }
+                    .disabled(model.currentHistoryAccountKey == nil)
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
             }
 
             Divider()
@@ -477,6 +571,25 @@ struct PopoverView: View {
         case "edu": return .green
         default: return .gray
         }
+    }
+
+    private static func windowDisplayName(_ window: RateWindow) -> String {
+        if let label = window.label, !label.isEmpty {
+            return window.role == .primary ? label : "\(label) · 次级"
+        }
+        let base = "\(WindowKindDisplay.shortLabel(for: window.kind))窗口"
+        return window.role == .primary ? base : "\(base) · 次级"
+    }
+
+    private static func timeRemaining(until date: Date, now: Date = Date()) -> String {
+        let seconds = max(0, Int(date.timeIntervalSince(now)))
+        let days = seconds / 86_400
+        let hours = (seconds % 86_400) / 3_600
+        let minutes = (seconds % 3_600) / 60
+        if days > 0 { return hours > 0 ? "\(days) 天 \(hours) 小时" : "\(days) 天" }
+        if hours > 0 { return minutes > 0 ? "\(hours) 小时 \(minutes) 分" : "\(hours) 小时" }
+        if minutes > 0 { return "\(minutes) 分钟" }
+        return "不到 1 分钟"
     }
 
     private static func windowLengthText(minutes: Double) -> String {

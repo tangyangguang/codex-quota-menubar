@@ -24,6 +24,33 @@ struct HistoryStream: Identifiable, Equatable, Sendable {
     }
 }
 
+enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
+    case day
+    case week
+    case month
+    case all
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .day: return "24 小时"
+        case .week: return "7 天"
+        case .month: return "30 天"
+        case .all: return "全部"
+        }
+    }
+
+    func startDate(now: Date, earliest: Date?) -> Date {
+        switch self {
+        case .day: return now.addingTimeInterval(-24 * 60 * 60)
+        case .week: return now.addingTimeInterval(-7 * 24 * 60 * 60)
+        case .month: return now.addingTimeInterval(-30 * 24 * 60 * 60)
+        case .all: return earliest ?? now.addingTimeInterval(-24 * 60 * 60)
+        }
+    }
+}
+
 struct HistoryPoint: Identifiable, Equatable, Sendable {
     let id: Int64
     let streamID: String
@@ -196,23 +223,44 @@ actor QuotaHistoryStore {
         defer { sqlite3_finalize(statement) }
         Self.bind(accountKey, to: 1, in: statement)
         var values: [HistoryStream] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard
-                let streamID = Self.text(statement, column: 0),
-                let roleRaw = Self.text(statement, column: 2),
-                let role = RateWindowRole(rawValue: roleRaw),
-                let kindRaw = Self.text(statement, column: 3),
-                let kind = RateWindowKind(rawValue: kindRaw)
-            else { continue }
-            values.append(HistoryStream(
-                id: streamID,
-                limitName: Self.text(statement, column: 1),
-                role: role,
-                kind: kind,
-                windowMinutes: sqlite3_column_double(statement, 4)
-            ))
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            if let streamID = Self.text(statement, column: 0),
+               let roleRaw = Self.text(statement, column: 2),
+               let role = RateWindowRole(rawValue: roleRaw),
+               let kindRaw = Self.text(statement, column: 3),
+               let kind = RateWindowKind(rawValue: kindRaw) {
+                values.append(HistoryStream(
+                    id: streamID,
+                    limitName: Self.text(statement, column: 1),
+                    role: role,
+                    kind: kind,
+                    windowMinutes: sqlite3_column_double(statement, 4)
+                ))
+            }
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
         }
         return values
+    }
+
+    func earliestDate(accountKey: String) throws -> Date? {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(
+            db,
+            sql: "SELECT MIN(observed_at) FROM snapshots WHERE account_key = ?"
+        )
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_ROW else {
+            if result == SQLITE_DONE { return nil }
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        guard sqlite3_column_type(statement, 0) != SQLITE_NULL else { return nil }
+        return Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
     }
 
     func points(
@@ -261,34 +309,44 @@ actor QuotaHistoryStore {
         }
         var previousByStream: [String: Previous] = [:]
         var values: [HistoryPoint] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-            guard let streamID = Self.text(statement, column: 1) else { continue }
-            let remaining = sqlite3_column_double(statement, 3)
-            let resetsAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 5))
-            let previous = previousByStream[streamID]
-            let resetObserved = previous.map {
-                abs($0.resetsAt.timeIntervalSince(resetsAt)) > 1 || remaining > $0.remaining + 1
-            } ?? false
-            values.append(HistoryPoint(
-                id: sqlite3_column_int64(statement, 0),
-                streamID: streamID,
-                observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
-                remainingPercent: remaining,
-                usedPercent: sqlite3_column_double(statement, 4),
-                resetsAt: resetsAt,
-                resetObserved: resetObserved
-            ))
-            previousByStream[streamID] = Previous(remaining: remaining, resetsAt: resetsAt)
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            if let streamID = Self.text(statement, column: 1) {
+                let remaining = sqlite3_column_double(statement, 3)
+                let resetsAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 5))
+                let previous = previousByStream[streamID]
+                let resetObserved = previous.map {
+                    abs($0.resetsAt.timeIntervalSince(resetsAt)) > 1 || remaining > $0.remaining + 1
+                } ?? false
+                values.append(HistoryPoint(
+                    id: sqlite3_column_int64(statement, 0),
+                    streamID: streamID,
+                    observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+                    remainingPercent: remaining,
+                    usedPercent: sqlite3_column_double(statement, 4),
+                    resetsAt: resetsAt,
+                    resetObserved: resetObserved
+                ))
+                previousByStream[streamID] = Previous(remaining: remaining, resetsAt: resetsAt)
+            }
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
         }
         return values
     }
 
     func clear(accountKey: String) throws {
         let db = try requireDatabase()
-        let statement = try Self.prepare(db, sql: "DELETE FROM snapshots WHERE account_key = ?")
-        defer { sqlite3_finalize(statement) }
-        Self.bind(accountKey, to: 1, in: statement)
-        try Self.stepDone(db, statement: statement)
+        do {
+            let statement = try Self.prepare(db, sql: "DELETE FROM snapshots WHERE account_key = ?")
+            defer { sqlite3_finalize(statement) }
+            Self.bind(accountKey, to: 1, in: statement)
+            try Self.stepDone(db, statement: statement)
+        }
+        try Self.execute(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+        try Self.execute(db, sql: "VACUUM")
     }
 
     func databaseSizeBytes() -> Int64 {
