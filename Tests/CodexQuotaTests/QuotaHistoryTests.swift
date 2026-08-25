@@ -61,6 +61,8 @@ private func historySnapshot(
 @Test func resetDetectorIgnoresRollingResetTimestamps() {
     let start = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(ResetObservationDetector.reason(
+        previousObservedAt: start,
+        currentObservedAt: start.addingTimeInterval(60),
         previousRemaining: 95,
         currentRemaining: 95,
         previousResetsAt: start,
@@ -68,6 +70,8 @@ private func historySnapshot(
         windowMinutes: 300
     ) == nil)
     #expect(ResetObservationDetector.reason(
+        previousObservedAt: start,
+        currentObservedAt: start.addingTimeInterval(60),
         previousRemaining: 12,
         currentRemaining: 100,
         previousResetsAt: start,
@@ -75,12 +79,23 @@ private func historySnapshot(
         windowMinutes: 300
     ) == .both)
     #expect(ResetObservationDetector.reason(
+        previousObservedAt: start,
+        currentObservedAt: start.addingTimeInterval(60),
         previousRemaining: 50,
         currentRemaining: 55,
         previousResetsAt: start,
         currentResetsAt: start,
         windowMinutes: 10_080
     ) == .quotaIncreased)
+    #expect(ResetObservationDetector.reason(
+        previousObservedAt: start,
+        currentObservedAt: start.addingTimeInterval(4 * 60 * 60),
+        previousRemaining: 95,
+        currentRemaining: 95,
+        previousResetsAt: start.addingTimeInterval(300),
+        currentResetsAt: start.addingTimeInterval(300 + 4 * 60 * 60),
+        windowMinutes: 300
+    ) == nil)
 }
 
 @Test func historyMigrationBackfillsOnlyRealResetTransitions() async throws {
@@ -152,6 +167,54 @@ private func historySnapshot(
     #expect(streams[0].displayName == "Codex Weekly")
     #expect(points.count == 2)
     #expect(points.allSatisfy { $0.remainingPercent == 80 })
+
+    let coverage = try await store.coverage(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31)
+    )
+    #expect(coverage.snapshotCount == 2)
+    #expect(coverage.sampleCount == 2)
+    #expect(coverage.maximumGap == 30)
+
+    let firstPage = try await store.rawSamples(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31),
+        limit: 1
+    )
+    #expect(firstPage.samples.count == 1)
+    #expect(firstPage.samples[0].observedAt == start.addingTimeInterval(30))
+    let cursor = try #require(firstPage.nextCursor)
+    let secondPage = try await store.rawSamples(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31),
+        before: cursor,
+        limit: 1
+    )
+    #expect(secondPage.samples.count == 1)
+    #expect(secondPage.samples[0].observedAt == start)
+    #expect(secondPage.nextCursor == nil)
+}
+
+@Test func rawChartQueryKeepsMultipleSuccessfulRefreshesWithinOneSecond() async throws {
+    let store = try QuotaHistoryStore(databaseURL: temporaryHistoryURL())
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let reset = start.addingTimeInterval(3_600)
+    let first = historySnapshot(observedAt: start, remaining: 80, resetsAt: reset)
+    let second = historySnapshot(observedAt: start.addingTimeInterval(0.5), remaining: 79, resetsAt: reset)
+    try await store.record(snapshot: first)
+    try await store.record(snapshot: second)
+    let key = HistoryAccountKey.make(for: try #require(first.installation))
+    let points = try await store.points(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(1),
+        maximumPointsPerStream: nil
+    )
+    #expect(points.count == 2)
+    #expect(points.map(\.remainingPercent) == [80, 79])
 }
 
 @Test func historySeparatesAccountsWithoutStoringEmailAsKey() async throws {
@@ -227,8 +290,6 @@ private func historySnapshot(
         maximumPointsPerStream: 100
     )
     #expect(points.count == 2)
-    #expect(points[0].resetObserved == false)
-    #expect(points[1].resetObserved == true)
 
     let observations = try await store.resetObservations(
         accountKey: key,

@@ -54,6 +54,15 @@ enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// nil 表示趋势直接读取每一条原始样本；较长范围才只在图表层抽样。
+    var maximumChartPointsPerStream: Int? {
+        switch self {
+        case .day, .week: return nil
+        case .month: return 20_000
+        case .all: return 15_000
+        }
+    }
+
     func startDate(now: Date, earliest: Date?) -> Date {
         switch self {
         case .day: return now.addingTimeInterval(-24 * 60 * 60)
@@ -101,6 +110,8 @@ struct ResetObservation: Identifiable, Equatable, Sendable {
 
 enum ResetObservationDetector {
     static func reason(
+        previousObservedAt: Date,
+        currentObservedAt: Date,
         previousRemaining: Double,
         currentRemaining: Double,
         previousResetsAt: Date,
@@ -111,7 +122,10 @@ enum ResetObservationDetector {
         let quotaIncreased = currentRemaining > previousRemaining + 0.01
         // 某些滚动窗口的 resetsAt 会随每次刷新平移。只有跨越至少半个窗口，才视为周期切换。
         let scheduleDelta = currentResetsAt.timeIntervalSince(previousResetsAt)
-        let scheduleRolled = scheduleDelta >= max(60, windowMinutes * 60 * 0.5)
+        let observationDelta = max(0, currentObservedAt.timeIntervalSince(previousObservedAt))
+        let followsObservation = abs(scheduleDelta - observationDelta) <= max(5, observationDelta * 0.05)
+        let scheduleRolled = !followsObservation
+            && scheduleDelta >= max(60, windowMinutes * 60 * 0.5)
         switch (quotaIncreased, scheduleRolled) {
         case (true, true): return .both
         case (true, false): return .quotaIncreased
@@ -121,6 +135,34 @@ enum ResetObservationDetector {
     }
 }
 
+struct HistoryCoverage: Equatable, Sendable {
+    let snapshotCount: Int
+    let sampleCount: Int
+    let firstObservedAt: Date?
+    let lastObservedAt: Date?
+    let maximumGap: TimeInterval
+}
+
+struct RawHistorySample: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let snapshotID: Int64
+    let streamID: String
+    let observedAt: Date
+    let remainingPercent: Double
+    let usedPercent: Double
+    let resetsAt: Date
+}
+
+struct RawHistoryCursor: Equatable, Sendable {
+    let observedAt: Date
+    let sampleID: Int64
+}
+
+struct RawHistoryPage: Equatable, Sendable {
+    let samples: [RawHistorySample]
+    let nextCursor: RawHistoryCursor?
+}
+
 struct HistoryPoint: Identifiable, Equatable, Sendable {
     let id: Int64
     let streamID: String
@@ -128,7 +170,6 @@ struct HistoryPoint: Identifiable, Equatable, Sendable {
     let remainingPercent: Double
     let usedPercent: Double
     let resetsAt: Date
-    let resetObserved: Bool
 }
 
 enum QuotaHistoryError: LocalizedError, Sendable {
@@ -192,7 +233,6 @@ actor QuotaHistoryStore {
         let observedAt: Date
         let remainingPercent: Double
         let resetsAt: Date
-        let windowMinutes: Double
     }
 
     private let databaseURL: URL
@@ -285,6 +325,8 @@ actor QuotaHistoryStore {
                 let currentSampleID = sqlite3_last_insert_rowid(db)
                 if let previous,
                    let reason = ResetObservationDetector.reason(
+                    previousObservedAt: previous.observedAt,
+                    currentObservedAt: snapshot.observedAt,
                     previousRemaining: previous.remainingPercent,
                     currentRemaining: window.remainingPercent,
                     previousResetsAt: previous.resetsAt,
@@ -367,77 +409,189 @@ actor QuotaHistoryStore {
         return Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
     }
 
+    func coverage(
+        accountKey: String,
+        since: Date,
+        until: Date = Date()
+    ) throws -> HistoryCoverage {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(db, sql: """
+            WITH filtered AS (
+                SELECT id, observed_at
+                FROM snapshots
+                WHERE account_key = ? AND observed_at >= ? AND observed_at <= ?
+            ), gaps AS (
+                SELECT observed_at - LAG(observed_at) OVER (ORDER BY observed_at, id) AS gap
+                FROM filtered
+            )
+            SELECT
+                (SELECT COUNT(*) FROM filtered),
+                (SELECT COUNT(*) FROM window_samples ws JOIN filtered f ON f.id = ws.snapshot_id),
+                (SELECT MIN(observed_at) FROM filtered),
+                (SELECT MAX(observed_at) FROM filtered),
+                COALESCE((SELECT MAX(gap) FROM gaps), 0)
+            """)
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        sqlite3_bind_double(statement, 2, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, until.timeIntervalSince1970)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        let first = sqlite3_column_type(statement, 2) == SQLITE_NULL
+            ? nil
+            : Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+        let last = sqlite3_column_type(statement, 3) == SQLITE_NULL
+            ? nil
+            : Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
+        return HistoryCoverage(
+            snapshotCount: Int(sqlite3_column_int64(statement, 0)),
+            sampleCount: Int(sqlite3_column_int64(statement, 1)),
+            firstObservedAt: first,
+            lastObservedAt: last,
+            maximumGap: sqlite3_column_double(statement, 4)
+        )
+    }
+
+    func rawSamples(
+        accountKey: String,
+        since: Date,
+        until: Date = Date(),
+        before cursor: RawHistoryCursor? = nil,
+        limit: Int = 500
+    ) throws -> RawHistoryPage {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(db, sql: """
+            SELECT
+                ws.id, s.id, ws.stream_id, s.observed_at,
+                ws.remaining_percent, ws.used_percent, ws.resets_at
+            FROM window_samples ws
+            JOIN snapshots s ON s.id = ws.snapshot_id
+            WHERE s.account_key = ?
+              AND s.observed_at >= ?
+              AND s.observed_at <= ?
+              AND (
+                    ? IS NULL
+                 OR s.observed_at < ?
+                 OR (s.observed_at = ? AND ws.id < ?)
+              )
+            ORDER BY s.observed_at DESC, ws.id DESC
+            LIMIT ?
+            """)
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        sqlite3_bind_double(statement, 2, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, until.timeIntervalSince1970)
+        if let cursor {
+            sqlite3_bind_double(statement, 4, cursor.observedAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 5, cursor.observedAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 6, cursor.observedAt.timeIntervalSince1970)
+            sqlite3_bind_int64(statement, 7, cursor.sampleID)
+        } else {
+            sqlite3_bind_null(statement, 4)
+            sqlite3_bind_null(statement, 5)
+            sqlite3_bind_null(statement, 6)
+            sqlite3_bind_null(statement, 7)
+        }
+        let requestedLimit = max(1, limit)
+        sqlite3_bind_int(statement, 8, Int32(min(Int(Int32.max), requestedLimit + 1)))
+
+        var values: [RawHistorySample] = []
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            if let streamID = Self.text(statement, column: 2) {
+                values.append(RawHistorySample(
+                    id: sqlite3_column_int64(statement, 0),
+                    snapshotID: sqlite3_column_int64(statement, 1),
+                    streamID: streamID,
+                    observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
+                    remainingPercent: sqlite3_column_double(statement, 4),
+                    usedPercent: sqlite3_column_double(statement, 5),
+                    resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 6))
+                ))
+            }
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        let hasMore = values.count > requestedLimit
+        if hasMore { values.removeLast(values.count - requestedLimit) }
+        let nextCursor = hasMore ? values.last.map {
+            RawHistoryCursor(observedAt: $0.observedAt, sampleID: $0.id)
+        } : nil
+        return RawHistoryPage(samples: values, nextCursor: nextCursor)
+    }
+
     func points(
         accountKey: String,
         since: Date,
         until: Date = Date(),
-        maximumPointsPerStream: Int = 1_500
+        maximumPointsPerStream: Int? = 1_500
     ) throws -> [HistoryPoint] {
         let db = try requireDatabase()
-        let duration = max(1, until.timeIntervalSince(since))
-        let bucketWidth = max(1, duration / Double(max(1, maximumPointsPerStream)))
-        let statement = try Self.prepare(
-            db,
-            sql: """
-            WITH ranked AS (
+        let statement: OpaquePointer
+        if let maximumPointsPerStream {
+            let duration = max(1, until.timeIntervalSince(since))
+            let bucketWidth = max(1, duration / Double(max(1, maximumPointsPerStream)))
+            statement = try Self.prepare(db, sql: """
+                WITH ranked AS (
+                    SELECT
+                        ws.id, ws.stream_id, s.observed_at, ws.remaining_percent,
+                        ws.used_percent, ws.resets_at,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY ws.stream_id,
+                                CAST((s.observed_at - ?) / ? AS INTEGER)
+                            ORDER BY s.observed_at DESC
+                        ) AS row_number
+                    FROM window_samples ws
+                    JOIN snapshots s ON s.id = ws.snapshot_id
+                    WHERE s.account_key = ?
+                      AND s.observed_at >= ?
+                      AND s.observed_at <= ?
+                )
+                SELECT id, stream_id, observed_at, remaining_percent, used_percent, resets_at
+                FROM ranked
+                WHERE row_number = 1
+                ORDER BY observed_at ASC, stream_id ASC
+                """)
+            sqlite3_bind_double(statement, 1, since.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 2, bucketWidth)
+            Self.bind(accountKey, to: 3, in: statement)
+            sqlite3_bind_double(statement, 4, since.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 5, until.timeIntervalSince1970)
+        } else {
+            statement = try Self.prepare(db, sql: """
                 SELECT
                     ws.id, ws.stream_id, s.observed_at, ws.remaining_percent,
-                    ws.used_percent, ws.resets_at, ws.window_minutes,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY ws.stream_id,
-                            CAST((s.observed_at - ?) / ? AS INTEGER)
-                        ORDER BY s.observed_at DESC
-                    ) AS row_number
+                    ws.used_percent, ws.resets_at
                 FROM window_samples ws
                 JOIN snapshots s ON s.id = ws.snapshot_id
                 WHERE s.account_key = ?
                   AND s.observed_at >= ?
                   AND s.observed_at <= ?
-            )
-            SELECT id, stream_id, observed_at, remaining_percent, used_percent, resets_at, window_minutes
-            FROM ranked
-            WHERE row_number = 1
-            ORDER BY observed_at ASC, stream_id ASC
-            """
-        )
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_double(statement, 1, since.timeIntervalSince1970)
-        sqlite3_bind_double(statement, 2, bucketWidth)
-        Self.bind(accountKey, to: 3, in: statement)
-        sqlite3_bind_double(statement, 4, since.timeIntervalSince1970)
-        sqlite3_bind_double(statement, 5, until.timeIntervalSince1970)
-
-        struct Previous {
-            let remaining: Double
-            let resetsAt: Date
+                ORDER BY s.observed_at ASC, ws.stream_id ASC, ws.id ASC
+                """)
+            Self.bind(accountKey, to: 1, in: statement)
+            sqlite3_bind_double(statement, 2, since.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 3, until.timeIntervalSince1970)
         }
-        var previousByStream: [String: Previous] = [:]
+        defer { sqlite3_finalize(statement) }
+
         var values: [HistoryPoint] = []
         var result = sqlite3_step(statement)
         while result == SQLITE_ROW {
             if let streamID = Self.text(statement, column: 1) {
                 let remaining = sqlite3_column_double(statement, 3)
                 let resetsAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 5))
-                let previous = previousByStream[streamID]
-                let resetObserved = previous.flatMap {
-                    ResetObservationDetector.reason(
-                        previousRemaining: $0.remaining,
-                        currentRemaining: remaining,
-                        previousResetsAt: $0.resetsAt,
-                        currentResetsAt: resetsAt,
-                        windowMinutes: sqlite3_column_double(statement, 6)
-                    )
-                } != nil
                 values.append(HistoryPoint(
                     id: sqlite3_column_int64(statement, 0),
                     streamID: streamID,
                     observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
                     remainingPercent: remaining,
                     usedPercent: sqlite3_column_double(statement, 4),
-                    resetsAt: resetsAt,
-                    resetObserved: resetObserved
+                    resetsAt: resetsAt
                 ))
-                previousByStream[streamID] = Previous(remaining: remaining, resetsAt: resetsAt)
             }
             result = sqlite3_step(statement)
         }
@@ -614,6 +768,9 @@ actor QuotaHistoryStore {
                 CASE
                     WHEN current_remaining > previous_remaining + 0.01
                      AND current_resets - previous_resets >= MAX(60.0, window_minutes * 30.0)
+                     AND ABS(
+                        (current_resets - previous_resets) - (interval_end - interval_start)
+                     ) > MAX(5.0, (interval_end - interval_start) * 0.05)
                         THEN 'both'
                     WHEN current_remaining > previous_remaining + 0.01
                         THEN 'quota_increased'
@@ -623,7 +780,12 @@ actor QuotaHistoryStore {
             WHERE previous_sample_id IS NOT NULL
               AND (
                     current_remaining > previous_remaining + 0.01
-                 OR current_resets - previous_resets >= MAX(60.0, window_minutes * 30.0)
+                 OR (
+                        current_resets - previous_resets >= MAX(60.0, window_minutes * 30.0)
+                    AND ABS(
+                        (current_resets - previous_resets) - (interval_end - interval_start)
+                    ) > MAX(5.0, (interval_end - interval_start) * 0.05)
+                 )
               )
             """)
         try execute(db, sql: "PRAGMA user_version=2")
@@ -635,7 +797,7 @@ actor QuotaHistoryStore {
         streamID: String
     ) throws -> StoredSample? {
         let statement = try prepare(db, sql: """
-            SELECT ws.id, s.observed_at, ws.remaining_percent, ws.resets_at, ws.window_minutes
+            SELECT ws.id, s.observed_at, ws.remaining_percent, ws.resets_at
             FROM window_samples ws
             JOIN snapshots s ON s.id = ws.snapshot_id
             WHERE s.account_key = ? AND ws.stream_id = ?
@@ -654,8 +816,7 @@ actor QuotaHistoryStore {
             id: sqlite3_column_int64(statement, 0),
             observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
             remainingPercent: sqlite3_column_double(statement, 2),
-            resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
-            windowMinutes: sqlite3_column_double(statement, 4)
+            resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3))
         )
     }
 

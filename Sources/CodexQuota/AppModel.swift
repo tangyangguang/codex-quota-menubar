@@ -73,6 +73,16 @@ final class AppModel {
     private(set) var isInspectingInstallations = false
     private(set) var historyStreams: [HistoryStream] = []
     private(set) var historyPoints: [HistoryPoint] = []
+    private(set) var historyResetObservations: [ResetObservation] = []
+    private(set) var historyRawSamples: [RawHistorySample] = []
+    private(set) var historyCoverage = HistoryCoverage(
+        snapshotCount: 0,
+        sampleCount: 0,
+        firstObservedAt: nil,
+        lastObservedAt: nil,
+        maximumGap: 0
+    )
+    private(set) var historyRawHasMore = false
     private(set) var recentHistoryPoints: [HistoryPoint] = []
     private(set) var historyDatabaseSizeBytes: Int64 = 0
     private(set) var historyErrorMessage: String?
@@ -81,14 +91,23 @@ final class AppModel {
     private let provider = QuotaProvider()
     @ObservationIgnored private let historyStore: QuotaHistoryStore?
     @ObservationIgnored private var automaticRefreshTimer: DispatchSourceTimer?
+    @ObservationIgnored private var historyRawCursor: RawHistoryCursor?
     @ObservationIgnored private var automaticRefreshActivity: NSObjectProtocol?
     @ObservationIgnored private var isAsleep = false
     @ObservationIgnored private var refreshRequestedWhileBusy = false
     @ObservationIgnored private var didRegisterSleepWakeObservers = false
 
+    private static let emptyHistoryCoverage = HistoryCoverage(
+        snapshotCount: 0,
+        sampleCount: 0,
+        firstObservedAt: nil,
+        lastObservedAt: nil,
+        maximumGap: 0
+    )
     private static let refreshIntervalDefaultsKey = "refreshIntervalSeconds"
     private static let selectedInstallationDefaultsKey = "selectedCodexExecutable"
     private static let windowPreferenceDefaultsKey = "windowPreference"
+    private static let lastHistoryAccountKeyDefaultsKey = "lastHistoryAccountKey"
 
     /// 当前自动刷新间隔。修改后会持久化并重建定时器。
     var refreshInterval: RefreshInterval {
@@ -112,10 +131,16 @@ final class AppModel {
                 )
             }
             // 切账号后清掉上一账号的快照和历史视图，避免短暂混显。
+            UserDefaults.standard.removeObject(forKey: Self.lastHistoryAccountKeyDefaultsKey)
             snapshot = nil
             lastReliableSnapshot = nil
             historyStreams = []
             historyPoints = []
+            historyResetObservations = []
+            historyRawSamples = []
+            historyRawCursor = nil
+            historyRawHasMore = false
+            historyCoverage = Self.emptyHistoryCoverage
             recentHistoryPoints = []
             refresh()
         }
@@ -248,8 +273,11 @@ final class AppModel {
     }
 
     var currentHistoryAccountKey: String? {
-        guard let installation = displaySnapshot?.installation else { return nil }
-        return HistoryAccountKey.make(for: installation)
+        if let installation = displaySnapshot?.installation {
+            return HistoryAccountKey.make(for: installation)
+        }
+        // 即使本次启动暂时离线，也允许查看上次成功账号已经落盘的历史。
+        return UserDefaults.standard.string(forKey: Self.lastHistoryAccountKeyDefaultsKey)
     }
 
     var historyDatabaseSizeText: String {
@@ -258,10 +286,19 @@ final class AppModel {
         return formatter.string(fromByteCount: historyDatabaseSizeBytes)
     }
 
+    var historyChartIsSampled: Bool {
+        historyCoverage.sampleCount > historyPoints.count
+    }
+
     func loadHistory(range: HistoryRange) async {
         guard let historyStore, let accountKey = currentHistoryAccountKey else {
             historyStreams = []
             historyPoints = []
+            historyResetObservations = []
+            historyRawSamples = []
+            historyRawCursor = nil
+            historyRawHasMore = false
+            historyCoverage = Self.emptyHistoryCoverage
             return
         }
         isLoadingHistory = true
@@ -271,12 +308,58 @@ final class AppModel {
             let earliest = try await historyStore.earliestDate(accountKey: accountKey)
             let start = range.startDate(now: now, earliest: earliest)
             historyStreams = try await historyStore.streams(accountKey: accountKey)
-            historyPoints = try await historyStore.points(
+            historyCoverage = try await historyStore.coverage(
                 accountKey: accountKey,
                 since: start,
                 until: now
             )
+            historyPoints = try await historyStore.points(
+                accountKey: accountKey,
+                since: start,
+                until: now,
+                maximumPointsPerStream: range.maximumChartPointsPerStream
+            )
+            historyResetObservations = try await historyStore.resetObservations(
+                accountKey: accountKey,
+                since: start,
+                until: now
+            )
+            let rawPage = try await historyStore.rawSamples(
+                accountKey: accountKey,
+                since: start,
+                until: now,
+                limit: 300
+            )
+            historyRawSamples = rawPage.samples
+            historyRawCursor = rawPage.nextCursor
+            historyRawHasMore = rawPage.nextCursor != nil
             historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
+            historyErrorMessage = nil
+        } catch {
+            historyErrorMessage = error.localizedDescription
+        }
+    }
+
+    func loadMoreRawHistory(range: HistoryRange) async {
+        guard
+            let historyStore,
+            let accountKey = currentHistoryAccountKey,
+            let historyRawCursor
+        else { return }
+        do {
+            let now = Date()
+            let earliest = try await historyStore.earliestDate(accountKey: accountKey)
+            let page = try await historyStore.rawSamples(
+                accountKey: accountKey,
+                since: range.startDate(now: now, earliest: earliest),
+                until: now,
+                before: historyRawCursor,
+                limit: 300
+            )
+            let existingIDs = Set(historyRawSamples.map(\.id))
+            historyRawSamples.append(contentsOf: page.samples.filter { !existingIDs.contains($0.id) })
+            self.historyRawCursor = page.nextCursor
+            historyRawHasMore = page.nextCursor != nil
             historyErrorMessage = nil
         } catch {
             historyErrorMessage = error.localizedDescription
@@ -289,6 +372,11 @@ final class AppModel {
             try await historyStore.clear(accountKey: accountKey)
             historyStreams = []
             historyPoints = []
+            historyResetObservations = []
+            historyRawSamples = []
+            historyRawCursor = nil
+            historyRawHasMore = false
+            historyCoverage = Self.emptyHistoryCoverage
             recentHistoryPoints = []
             historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
             historyRevision += 1
@@ -302,6 +390,12 @@ final class AppModel {
         guard let historyStore else {
             historyErrorMessage = "历史数据库不可用"
             return
+        }
+        if let installation = value.installation {
+            UserDefaults.standard.set(
+                HistoryAccountKey.make(for: installation),
+                forKey: Self.lastHistoryAccountKeyDefaultsKey
+            )
         }
         Task {
             do {
