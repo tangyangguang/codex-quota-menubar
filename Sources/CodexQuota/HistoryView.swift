@@ -230,9 +230,6 @@ struct HistoryView: View {
                 RuleMark(x: .value("选择", selectedDate))
                     .foregroundStyle(.secondary)
                     .lineStyle(StrokeStyle(lineWidth: 1))
-                    .annotation(position: .top, alignment: .leading, spacing: 6) {
-                        selectionTooltip
-                    }
                 ForEach(selectedPoints) { point in
                     PointMark(
                         x: .value("选中时间", point.observedAt),
@@ -265,6 +262,27 @@ struct HistoryView: View {
         .chartYAxisLabel("剩余百分比", position: .leading, alignment: .center)
         .chartXAxisLabel("时间", position: .bottom, alignment: .center)
         .chartXSelection(value: $selectedDate)
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let selectedDate,
+                   let xPosition = proxy.position(forX: selectedDate),
+                   let plotFrame = proxy.plotFrame {
+                    let plot = geometry[plotFrame]
+                    let anchorX = plot.minX + xPosition
+                    let tooltipWidth: CGFloat = 260
+                    let spacing: CGFloat = 10
+                    let tooltipX = anchorX < plot.midX
+                        ? min(plot.maxX - tooltipWidth / 2, anchorX + spacing + tooltipWidth / 2)
+                        : max(plot.minX + tooltipWidth / 2, anchorX - spacing - tooltipWidth / 2)
+
+                    selectionTooltip
+                        .frame(width: tooltipWidth, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .position(x: tooltipX, y: plot.minY + 42)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
         .frame(minHeight: 300)
         .help("移动指针查看最接近该时刻的原始记录")
         .safeAreaInset(edge: .top, alignment: .trailing) {
