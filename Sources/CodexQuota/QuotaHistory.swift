@@ -64,6 +64,63 @@ enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum ResetObservationReason: String, Equatable, Sendable {
+    case quotaIncreased = "quota_increased"
+    case scheduleRolled = "schedule_rolled"
+    case both
+
+    var displayName: String {
+        switch self {
+        case .quotaIncreased: return "额度回升"
+        case .scheduleRolled: return "重置周期切换"
+        case .both: return "额度回升并切换周期"
+        }
+    }
+}
+
+struct ResetObservation: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let streamID: String
+    let intervalStart: Date
+    let intervalEnd: Date
+    let scheduledAt: Date
+    let previousRemainingPercent: Double
+    let currentRemainingPercent: Double
+    let previousResetsAt: Date
+    let currentResetsAt: Date
+    let reason: ResetObservationReason
+
+    var observationPrecision: TimeInterval {
+        max(0, intervalEnd.timeIntervalSince(intervalStart))
+    }
+
+    var scheduledTimeFallsInsideInterval: Bool {
+        scheduledAt >= intervalStart && scheduledAt <= intervalEnd
+    }
+}
+
+enum ResetObservationDetector {
+    static func reason(
+        previousRemaining: Double,
+        currentRemaining: Double,
+        previousResetsAt: Date,
+        currentResetsAt: Date,
+        windowMinutes: Double
+    ) -> ResetObservationReason? {
+        // 剩余额度正常只会下降；任何超过小数噪声的回升都值得记录，但 UI 不把它武断称为重置。
+        let quotaIncreased = currentRemaining > previousRemaining + 0.01
+        // 某些滚动窗口的 resetsAt 会随每次刷新平移。只有跨越至少半个窗口，才视为周期切换。
+        let scheduleDelta = currentResetsAt.timeIntervalSince(previousResetsAt)
+        let scheduleRolled = scheduleDelta >= max(60, windowMinutes * 60 * 0.5)
+        switch (quotaIncreased, scheduleRolled) {
+        case (true, true): return .both
+        case (true, false): return .quotaIncreased
+        case (false, true): return .scheduleRolled
+        case (false, false): return nil
+        }
+    }
+}
+
 struct HistoryPoint: Identifiable, Equatable, Sendable {
     let id: Int64
     let streamID: String
@@ -128,6 +185,14 @@ actor QuotaHistoryStore {
         return root
             .appendingPathComponent("CodexQuota", isDirectory: true)
             .appendingPathComponent("history.sqlite3")
+    }
+
+    private struct StoredSample {
+        let id: Int64
+        let observedAt: Date
+        let remainingPercent: Double
+        let resetsAt: Date
+        let windowMinutes: Double
     }
 
     private let databaseURL: URL
@@ -199,6 +264,11 @@ actor QuotaHistoryStore {
             )
             defer { sqlite3_finalize(insertWindow) }
             for window in snapshot.windows {
+                let previous = try Self.latestSample(
+                    db,
+                    accountKey: accountKey,
+                    streamID: window.streamID
+                )
                 sqlite3_reset(insertWindow)
                 sqlite3_clear_bindings(insertWindow)
                 sqlite3_bind_int64(insertWindow, 1, snapshotID)
@@ -212,6 +282,27 @@ actor QuotaHistoryStore {
                 sqlite3_bind_double(insertWindow, 9, window.remainingPercent)
                 sqlite3_bind_double(insertWindow, 10, window.resetsAt.timeIntervalSince1970)
                 try Self.stepDone(db, statement: insertWindow)
+                let currentSampleID = sqlite3_last_insert_rowid(db)
+                if let previous,
+                   let reason = ResetObservationDetector.reason(
+                    previousRemaining: previous.remainingPercent,
+                    currentRemaining: window.remainingPercent,
+                    previousResetsAt: previous.resetsAt,
+                    currentResetsAt: window.resetsAt,
+                    windowMinutes: window.windowMinutes
+                   ) {
+                    try Self.insertResetObservation(
+                        db,
+                        accountKey: accountKey,
+                        streamID: window.streamID,
+                        previous: previous,
+                        currentSampleID: currentSampleID,
+                        currentObservedAt: snapshot.observedAt,
+                        currentRemaining: window.remainingPercent,
+                        currentResetsAt: window.resetsAt,
+                        reason: reason
+                    )
+                }
             }
             try Self.execute(db, sql: "COMMIT")
         } catch {
@@ -291,7 +382,7 @@ actor QuotaHistoryStore {
             WITH ranked AS (
                 SELECT
                     ws.id, ws.stream_id, s.observed_at, ws.remaining_percent,
-                    ws.used_percent, ws.resets_at,
+                    ws.used_percent, ws.resets_at, ws.window_minutes,
                     ROW_NUMBER() OVER (
                         PARTITION BY ws.stream_id,
                             CAST((s.observed_at - ?) / ? AS INTEGER)
@@ -303,7 +394,7 @@ actor QuotaHistoryStore {
                   AND s.observed_at >= ?
                   AND s.observed_at <= ?
             )
-            SELECT id, stream_id, observed_at, remaining_percent, used_percent, resets_at
+            SELECT id, stream_id, observed_at, remaining_percent, used_percent, resets_at, window_minutes
             FROM ranked
             WHERE row_number = 1
             ORDER BY observed_at ASC, stream_id ASC
@@ -328,9 +419,15 @@ actor QuotaHistoryStore {
                 let remaining = sqlite3_column_double(statement, 3)
                 let resetsAt = Date(timeIntervalSince1970: sqlite3_column_double(statement, 5))
                 let previous = previousByStream[streamID]
-                let resetObserved = previous.map {
-                    abs($0.resetsAt.timeIntervalSince(resetsAt)) > 1 || remaining > $0.remaining + 1
-                } ?? false
+                let resetObserved = previous.flatMap {
+                    ResetObservationDetector.reason(
+                        previousRemaining: $0.remaining,
+                        currentRemaining: remaining,
+                        previousResetsAt: $0.resetsAt,
+                        currentResetsAt: resetsAt,
+                        windowMinutes: sqlite3_column_double(statement, 6)
+                    )
+                } != nil
                 values.append(HistoryPoint(
                     id: sqlite3_column_int64(statement, 0),
                     streamID: streamID,
@@ -341,6 +438,52 @@ actor QuotaHistoryStore {
                     resetObserved: resetObserved
                 ))
                 previousByStream[streamID] = Previous(remaining: remaining, resetsAt: resetsAt)
+            }
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        return values
+    }
+
+    func resetObservations(
+        accountKey: String,
+        since: Date,
+        until: Date = Date()
+    ) throws -> [ResetObservation] {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(db, sql: """
+            SELECT
+                id, stream_id, interval_start, interval_end, scheduled_at,
+                previous_remaining_percent, current_remaining_percent,
+                previous_resets_at, current_resets_at, reason
+            FROM reset_observations
+            WHERE account_key = ? AND interval_end >= ? AND interval_end <= ?
+            ORDER BY interval_end DESC, id DESC
+            """)
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        sqlite3_bind_double(statement, 2, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, until.timeIntervalSince1970)
+        var values: [ResetObservation] = []
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            if let streamID = Self.text(statement, column: 1),
+               let reasonRaw = Self.text(statement, column: 9),
+               let reason = ResetObservationReason(rawValue: reasonRaw) {
+                values.append(ResetObservation(
+                    id: sqlite3_column_int64(statement, 0),
+                    streamID: streamID,
+                    intervalStart: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+                    intervalEnd: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
+                    scheduledAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
+                    previousRemainingPercent: sqlite3_column_double(statement, 5),
+                    currentRemainingPercent: sqlite3_column_double(statement, 6),
+                    previousResetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 7)),
+                    currentResetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 8)),
+                    reason: reason
+                ))
             }
             result = sqlite3_step(statement)
         }
@@ -412,7 +555,143 @@ actor QuotaHistoryStore {
             db,
             sql: "CREATE INDEX IF NOT EXISTS samples_snapshot_stream ON window_samples(snapshot_id, stream_id)"
         )
-        try execute(db, sql: "PRAGMA user_version=1")
+        try execute(db, sql: """
+            CREATE TABLE IF NOT EXISTS reset_observations(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_key TEXT NOT NULL,
+                stream_id TEXT NOT NULL,
+                previous_sample_id INTEGER NOT NULL REFERENCES window_samples(id) ON DELETE CASCADE,
+                current_sample_id INTEGER NOT NULL UNIQUE REFERENCES window_samples(id) ON DELETE CASCADE,
+                interval_start REAL NOT NULL,
+                interval_end REAL NOT NULL,
+                scheduled_at REAL NOT NULL,
+                previous_remaining_percent REAL NOT NULL,
+                current_remaining_percent REAL NOT NULL,
+                previous_resets_at REAL NOT NULL,
+                current_resets_at REAL NOT NULL,
+                reason TEXT NOT NULL
+            )
+            """)
+        try execute(
+            db,
+            sql: "CREATE INDEX IF NOT EXISTS reset_observations_account_time ON reset_observations(account_key, interval_end)"
+        )
+        // 首次升级时从未经抽样的原始相邻记录回填。滚动 resetsAt 的小幅平移不会被误判。
+        try execute(db, sql: """
+            INSERT OR IGNORE INTO reset_observations(
+                account_key, stream_id, previous_sample_id, current_sample_id,
+                interval_start, interval_end, scheduled_at,
+                previous_remaining_percent, current_remaining_percent,
+                previous_resets_at, current_resets_at, reason
+            )
+            WITH ordered AS (
+                SELECT
+                    s.account_key, ws.stream_id, ws.id AS current_sample_id,
+                    s.observed_at AS interval_end,
+                    ws.remaining_percent AS current_remaining,
+                    ws.resets_at AS current_resets,
+                    ws.window_minutes,
+                    LAG(ws.id) OVER (
+                        PARTITION BY s.account_key, ws.stream_id ORDER BY s.observed_at, ws.id
+                    ) AS previous_sample_id,
+                    LAG(s.observed_at) OVER (
+                        PARTITION BY s.account_key, ws.stream_id ORDER BY s.observed_at, ws.id
+                    ) AS interval_start,
+                    LAG(ws.remaining_percent) OVER (
+                        PARTITION BY s.account_key, ws.stream_id ORDER BY s.observed_at, ws.id
+                    ) AS previous_remaining,
+                    LAG(ws.resets_at) OVER (
+                        PARTITION BY s.account_key, ws.stream_id ORDER BY s.observed_at, ws.id
+                    ) AS previous_resets
+                FROM window_samples ws
+                JOIN snapshots s ON s.id = ws.snapshot_id
+            )
+            SELECT
+                account_key, stream_id, previous_sample_id, current_sample_id,
+                interval_start, interval_end, previous_resets,
+                previous_remaining, current_remaining,
+                previous_resets, current_resets,
+                CASE
+                    WHEN current_remaining > previous_remaining + 0.01
+                     AND current_resets - previous_resets >= MAX(60.0, window_minutes * 30.0)
+                        THEN 'both'
+                    WHEN current_remaining > previous_remaining + 0.01
+                        THEN 'quota_increased'
+                    ELSE 'schedule_rolled'
+                END
+            FROM ordered
+            WHERE previous_sample_id IS NOT NULL
+              AND (
+                    current_remaining > previous_remaining + 0.01
+                 OR current_resets - previous_resets >= MAX(60.0, window_minutes * 30.0)
+              )
+            """)
+        try execute(db, sql: "PRAGMA user_version=2")
+    }
+
+    private static func latestSample(
+        _ db: OpaquePointer,
+        accountKey: String,
+        streamID: String
+    ) throws -> StoredSample? {
+        let statement = try prepare(db, sql: """
+            SELECT ws.id, s.observed_at, ws.remaining_percent, ws.resets_at, ws.window_minutes
+            FROM window_samples ws
+            JOIN snapshots s ON s.id = ws.snapshot_id
+            WHERE s.account_key = ? AND ws.stream_id = ?
+            ORDER BY s.observed_at DESC, ws.id DESC
+            LIMIT 1
+            """)
+        defer { sqlite3_finalize(statement) }
+        bind(accountKey, to: 1, in: statement)
+        bind(streamID, to: 2, in: statement)
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_ROW else {
+            if result == SQLITE_DONE { return nil }
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        return StoredSample(
+            id: sqlite3_column_int64(statement, 0),
+            observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+            remainingPercent: sqlite3_column_double(statement, 2),
+            resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 3)),
+            windowMinutes: sqlite3_column_double(statement, 4)
+        )
+    }
+
+    private static func insertResetObservation(
+        _ db: OpaquePointer,
+        accountKey: String,
+        streamID: String,
+        previous: StoredSample,
+        currentSampleID: Int64,
+        currentObservedAt: Date,
+        currentRemaining: Double,
+        currentResetsAt: Date,
+        reason: ResetObservationReason
+    ) throws {
+        let statement = try prepare(db, sql: """
+            INSERT OR IGNORE INTO reset_observations(
+                account_key, stream_id, previous_sample_id, current_sample_id,
+                interval_start, interval_end, scheduled_at,
+                previous_remaining_percent, current_remaining_percent,
+                previous_resets_at, current_resets_at, reason
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """)
+        defer { sqlite3_finalize(statement) }
+        bind(accountKey, to: 1, in: statement)
+        bind(streamID, to: 2, in: statement)
+        sqlite3_bind_int64(statement, 3, previous.id)
+        sqlite3_bind_int64(statement, 4, currentSampleID)
+        sqlite3_bind_double(statement, 5, previous.observedAt.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 6, currentObservedAt.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 7, previous.resetsAt.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 8, previous.remainingPercent)
+        sqlite3_bind_double(statement, 9, currentRemaining)
+        sqlite3_bind_double(statement, 10, previous.resetsAt.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 11, currentResetsAt.timeIntervalSince1970)
+        bind(reason.rawValue, to: 12, in: statement)
+        try stepDone(db, statement: statement)
     }
 
     private static func execute(_ db: OpaquePointer, sql: String) throws {

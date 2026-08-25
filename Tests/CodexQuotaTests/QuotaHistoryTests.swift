@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import CodexQuota
 
@@ -7,6 +8,14 @@ private func temporaryHistoryURL() throws -> URL {
         .appendingPathComponent("CodexQuotaHistoryTests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory.appendingPathComponent("history.sqlite3")
+}
+
+private func executeSQLite(_ database: OpaquePointer, _ sql: String) throws {
+    let result = sqlite3_exec(database, sql, nil, nil, nil)
+    if result != SQLITE_OK {
+        struct SQLiteTestError: Error {}
+        throw SQLiteTestError()
+    }
 }
 
 private func historySnapshot(
@@ -47,6 +56,78 @@ private func historySnapshot(
     #expect(HistoryChartScale.domain(values: [42, 43], focused: true) == 35...45)
     #expect(HistoryChartScale.domain(values: [96, 100], focused: false) == 0...100)
     #expect(HistoryChartScale.domain(values: [], focused: true) == 0...100)
+}
+
+@Test func resetDetectorIgnoresRollingResetTimestamps() {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    #expect(ResetObservationDetector.reason(
+        previousRemaining: 95,
+        currentRemaining: 95,
+        previousResetsAt: start,
+        currentResetsAt: start.addingTimeInterval(60),
+        windowMinutes: 300
+    ) == nil)
+    #expect(ResetObservationDetector.reason(
+        previousRemaining: 12,
+        currentRemaining: 100,
+        previousResetsAt: start,
+        currentResetsAt: start.addingTimeInterval(300 * 60),
+        windowMinutes: 300
+    ) == .both)
+    #expect(ResetObservationDetector.reason(
+        previousRemaining: 50,
+        currentRemaining: 55,
+        previousResetsAt: start,
+        currentResetsAt: start,
+        windowMinutes: 10_080
+    ) == .quotaIncreased)
+}
+
+@Test func historyMigrationBackfillsOnlyRealResetTransitions() async throws {
+    let url = try temporaryHistoryURL()
+    var database: OpaquePointer?
+    #expect(sqlite3_open(url.path, &database) == SQLITE_OK)
+    let opened = try #require(database)
+    try executeSQLite(opened, """
+        CREATE TABLE snapshots(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_key TEXT NOT NULL,
+            observed_at REAL NOT NULL,
+            plan_type TEXT,
+            source TEXT NOT NULL
+        );
+        CREATE TABLE window_samples(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+            stream_id TEXT NOT NULL,
+            limit_id TEXT,
+            limit_name TEXT,
+            role TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            window_minutes REAL NOT NULL,
+            used_percent REAL NOT NULL,
+            remaining_percent REAL NOT NULL,
+            resets_at REAL NOT NULL
+        );
+        INSERT INTO snapshots VALUES(1, 'account', 1800000000, 'pro', 'Codex 服务');
+        INSERT INTO snapshots VALUES(2, 'account', 1800000060, 'pro', 'Codex 服务');
+        INSERT INTO window_samples VALUES(1, 1, 'fixed:primary:300', 'fixed', 'Fixed', 'primary', 'short', 300, 90, 10, 1800000030);
+        INSERT INTO window_samples VALUES(2, 2, 'fixed:primary:300', 'fixed', 'Fixed', 'primary', 'short', 300, 0, 100, 1800018030);
+        INSERT INTO window_samples VALUES(3, 1, 'rolling:primary:300', 'rolling', 'Rolling', 'primary', 'short', 300, 5, 95, 1800000300);
+        INSERT INTO window_samples VALUES(4, 2, 'rolling:primary:300', 'rolling', 'Rolling', 'primary', 'short', 300, 5, 95, 1800000360);
+        PRAGMA user_version=1;
+        """)
+    sqlite3_close(opened)
+
+    let store = try QuotaHistoryStore(databaseURL: url)
+    let observations = try await store.resetObservations(
+        accountKey: "account",
+        since: Date(timeIntervalSince1970: 1_799_999_999),
+        until: Date(timeIntervalSince1970: 1_800_000_061)
+    )
+    #expect(observations.count == 1)
+    #expect(observations[0].streamID == "fixed:primary:300")
+    #expect(observations[0].reason == .both)
 }
 
 @Test func historyRecordsEverySuccessfulRefresh() async throws {
@@ -148,6 +229,42 @@ private func historySnapshot(
     #expect(points.count == 2)
     #expect(points[0].resetObserved == false)
     #expect(points[1].resetObserved == true)
+
+    let observations = try await store.resetObservations(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31)
+    )
+    #expect(observations.count == 1)
+    #expect(observations[0].reason == .both)
+    #expect(observations[0].intervalStart == start)
+    #expect(observations[0].intervalEnd == start.addingTimeInterval(30))
+    #expect(observations[0].previousRemainingPercent == 10)
+    #expect(observations[0].currentRemainingPercent == 100)
+}
+
+@Test func rollingResetTimestampDoesNotCreateResetObservation() async throws {
+    let store = try QuotaHistoryStore(databaseURL: temporaryHistoryURL())
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let first = historySnapshot(
+        observedAt: start,
+        remaining: 95,
+        resetsAt: start.addingTimeInterval(300)
+    )
+    let second = historySnapshot(
+        observedAt: start.addingTimeInterval(60),
+        remaining: 95,
+        resetsAt: start.addingTimeInterval(360)
+    )
+    try await store.record(snapshot: first)
+    try await store.record(snapshot: second)
+    let key = HistoryAccountKey.make(for: try #require(first.installation))
+    let observations = try await store.resetObservations(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(61)
+    )
+    #expect(observations.isEmpty)
 }
 
 @Test func historyCanClearOneAccount() async throws {
