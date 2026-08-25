@@ -24,6 +24,19 @@ struct HistoryStream: Identifiable, Equatable, Sendable {
     }
 }
 
+enum HistoryChartScale {
+    static func domain(values: [Double], focused: Bool) -> ClosedRange<Double> {
+        guard focused, let minimum = values.min(), let maximum = values.max() else { return 0...100 }
+        var lower = max(0, floor(minimum - 3))
+        var upper = min(100, ceil(maximum + 2))
+        if upper - lower < 10 {
+            lower = max(0, upper - 10)
+            upper = min(100, max(upper, lower + 10))
+        }
+        return lower...upper
+    }
+}
+
 enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
     case day
     case week

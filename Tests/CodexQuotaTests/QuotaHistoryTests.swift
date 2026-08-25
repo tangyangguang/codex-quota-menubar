@@ -42,6 +42,13 @@ private func historySnapshot(
     )
 }
 
+@Test func historyChartScaleShowsSmallChangesWithoutLosingPercentContext() {
+    #expect(HistoryChartScale.domain(values: [96, 95, 100], focused: true) == 90...100)
+    #expect(HistoryChartScale.domain(values: [42, 43], focused: true) == 35...45)
+    #expect(HistoryChartScale.domain(values: [96, 100], focused: false) == 0...100)
+    #expect(HistoryChartScale.domain(values: [], focused: true) == 0...100)
+}
+
 @Test func historyRecordsEverySuccessfulRefresh() async throws {
     let store = try QuotaHistoryStore(databaseURL: temporaryHistoryURL())
     let start = Date(timeIntervalSince1970: 1_800_000_000)

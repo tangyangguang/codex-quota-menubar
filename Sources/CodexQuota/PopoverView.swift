@@ -7,6 +7,7 @@ struct PopoverView: View {
     @Bindable var model: AppModel
     @State private var isShowingSettings = false
     @State private var isConfirmingHistoryClear = false
+    @State private var compactSelectedDate: Date?
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -228,35 +229,91 @@ struct PopoverView: View {
         }
     }
 
+    private var compactSelectedPoint: HistoryPoint? {
+        guard !model.recentHistoryPoints.isEmpty else { return nil }
+        guard let compactSelectedDate else { return model.recentHistoryPoints.last }
+        return model.recentHistoryPoints.min {
+            abs($0.observedAt.timeIntervalSince(compactSelectedDate))
+                < abs($1.observedAt.timeIntervalSince(compactSelectedDate))
+        }
+    }
+
+    private var compactXAxisDates: [Date] {
+        guard let first = model.recentHistoryPoints.first?.observedAt,
+              let last = model.recentHistoryPoints.last?.observedAt
+        else { return [] }
+        return first == last ? [first] : [first, last]
+    }
+
+    private var compactYDomain: ClosedRange<Double> {
+        HistoryChartScale.domain(
+            values: model.recentHistoryPoints.map(\.remainingPercent),
+            focused: true
+        )
+    }
+
     @ViewBuilder
     private var trendSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("24 小时趋势")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .tracking(0.5)
+                if let point = compactSelectedPoint {
+                    Text("\(Self.timeFormatter.string(from: point.observedAt)) · \(QuotaSnapshot.format(percent: point.remainingPercent))%")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                }
                 Spacer()
-                Button("查看历史") { openWindow(id: "history") }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.tint)
+                Button { showHistoryWindow() } label: {
+                    Label("打开历史", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             if model.recentHistoryPoints.count >= 2 {
-                Chart(model.recentHistoryPoints) { point in
-                    LineMark(
-                        x: .value("时间", point.observedAt),
-                        y: .value("剩余", point.remainingPercent)
-                    )
-                    .interpolationMethod(.stepEnd)
-                    .foregroundStyle(.tint)
+                Chart {
+                    ForEach(model.recentHistoryPoints) { point in
+                        LineMark(
+                            x: .value("时间", point.observedAt),
+                            y: .value("剩余", point.remainingPercent)
+                        )
+                        .interpolationMethod(.stepEnd)
+                        .foregroundStyle(.tint)
+                    }
+                    if let point = compactSelectedPoint, compactSelectedDate != nil {
+                        RuleMark(x: .value("选择时间", point.observedAt))
+                            .foregroundStyle(.secondary)
+                        PointMark(
+                            x: .value("时间", point.observedAt),
+                            y: .value("剩余", point.remainingPercent)
+                        )
+                        .symbolSize(35)
+                        .foregroundStyle(.tint)
+                    }
                 }
-                .chartYScale(domain: 0...100)
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .frame(height: 52)
-                .padding(8)
+                .chartYScale(domain: compactYDomain)
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.18))
+                        AxisValueLabel {
+                            if let number = value.as(Double.self) {
+                                Text("\(Int(number.rounded()))%")
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(preset: .aligned, values: compactXAxisDates) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                    }
+                }
+                .chartXSelection(value: $compactSelectedDate)
+                .frame(height: 112)
+                .padding(10)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+                .help("移动指针查看该时刻的剩余额度")
             } else {
                 Text("历史正在累积，成功刷新两次后显示趋势。")
                     .font(.caption)
@@ -320,11 +377,12 @@ struct PopoverView: View {
 
     private var footer: some View {
         HStack {
-            Button("历史") { openWindow(id: "history") }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            Button { showHistoryWindow() } label: {
+                Label("历史", systemImage: "chart.xyaxis.line")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .focusable(false)
             Spacer()
             Button("退出") {
                 NSApplication.shared.terminate(nil)
@@ -423,7 +481,9 @@ struct PopoverView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 HStack {
-                    Button("查看历史") { openWindow(id: "history") }
+                    Button { showHistoryWindow() } label: {
+                        Label("查看历史", systemImage: "chart.xyaxis.line")
+                    }
                     Spacer()
                     Button("清空当前账号历史", role: .destructive) {
                         isConfirmingHistoryClear = true
@@ -473,6 +533,22 @@ struct PopoverView: View {
     }
 
     // MARK: - 辅助
+
+    private func showHistoryWindow() {
+        openWindow(id: "history")
+        // LSUIElement 菜单栏应用不会自动激活新窗口。等 SwiftUI 建窗后主动前置，并收起菜单浮层。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            let application = NSApplication.shared
+            guard let historyWindow = application.windows.first(where: { $0.title == "额度历史" }) else {
+                return
+            }
+            for window in application.windows where window !== historyWindow && window.title.isEmpty {
+                window.orderOut(nil)
+            }
+            application.activate(ignoringOtherApps: true)
+            historyWindow.makeKeyAndOrderFront(nil)
+        }
+    }
 
     private func preferenceRow(pref: WindowPreference) -> some View {
         Button {

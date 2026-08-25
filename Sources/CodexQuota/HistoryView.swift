@@ -1,3 +1,4 @@
+import AppKit
 import Charts
 import SwiftUI
 
@@ -6,6 +7,7 @@ struct HistoryView: View {
     @State private var range: HistoryRange = .day
     @State private var visibleStreamIDs: Set<String> = []
     @State private var selectedDate: Date?
+    @State private var focusesYAxis = true
 
     private struct LoadRequest: Hashable {
         let range: String
@@ -28,6 +30,13 @@ struct HistoryView: View {
             let value = Int64(point.observedAt.timeIntervalSince1970.rounded())
             return seconds.insert(value).inserted ? point.observedAt : nil
         }
+    }
+
+    private var chartYDomain: ClosedRange<Double> {
+        HistoryChartScale.domain(
+            values: visiblePoints.map(\.remainingPercent),
+            focused: focusesYAxis
+        )
     }
 
     private var selectedPoints: [HistoryPoint] {
@@ -85,6 +94,9 @@ struct HistoryView: View {
                 visibleStreamIDs = available
             }
         }
+        .onAppear {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
     }
 
     private var toolbar: some View {
@@ -104,6 +116,11 @@ struct HistoryView: View {
             }
             .pickerStyle(.segmented)
             .frame(width: 300)
+            Toggle(isOn: $focusesYAxis) {
+                Label("聚焦", systemImage: "arrow.up.left.and.arrow.down.right")
+            }
+            .toggleStyle(.button)
+            .help(focusesYAxis ? "当前聚焦数值变化；点击切换到 0–100%" : "当前显示 0–100%；点击聚焦数值变化")
             Menu {
                 ForEach(model.historyStreams) { stream in
                     Button {
@@ -146,19 +163,59 @@ struct HistoryView: View {
                 RuleMark(x: .value("选择", selectedDate))
                     .foregroundStyle(.secondary)
                     .lineStyle(StrokeStyle(lineWidth: 1))
-            }
-        }
-        .chartYScale(domain: 0...100)
-        .chartYAxis {
-            AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { value in
-                AxisGridLine()
-                AxisValueLabel {
-                    if let number = value.as(Int.self) { Text("\(number)%") }
+                    .annotation(position: .top, alignment: .leading, spacing: 6) {
+                        selectionTooltip
+                    }
+                ForEach(selectedPoints) { point in
+                    PointMark(
+                        x: .value("选中时间", point.observedAt),
+                        y: .value("选中额度", point.remainingPercent)
+                    )
+                    .foregroundStyle(by: .value("配额", streamNames[point.streamID] ?? point.streamID))
+                    .symbolSize(45)
                 }
             }
         }
+        .chartYScale(domain: chartYDomain)
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { value in
+                AxisGridLine().foregroundStyle(.secondary.opacity(0.22))
+                AxisValueLabel {
+                    if let number = value.as(Double.self) {
+                        Text("\(Int(number.rounded()))%")
+                    }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: 6)) { value in
+                AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
+                AxisValueLabel(format: range == .day
+                    ? .dateTime.hour().minute()
+                    : .dateTime.month().day().hour())
+            }
+        }
+        .chartYAxisLabel("剩余百分比", position: .leading, alignment: .center)
+        .chartXAxisLabel("时间", position: .bottom, alignment: .center)
         .chartXSelection(value: $selectedDate)
-        .frame(minHeight: 260)
+        .frame(minHeight: 280)
+        .help("移动指针查看该时刻各额度窗口的数值")
+    }
+
+    private var selectionTooltip: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(selectedDate ?? .now, format: .dateTime.month().day().hour().minute().second())
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+            ForEach(selectedPoints) { point in
+                Text("\(streamNames[point.streamID] ?? point.streamID)  \(QuotaSnapshot.format(percent: point.remainingPercent))%")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+        .shadow(radius: 2, y: 1)
     }
 
     @ViewBuilder
@@ -178,6 +235,9 @@ struct HistoryView: View {
                 }
             }
             .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
         }
     }
 }
