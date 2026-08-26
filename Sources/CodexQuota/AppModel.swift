@@ -108,6 +108,7 @@ final class AppModel {
     private static let selectedInstallationDefaultsKey = "selectedCodexExecutable"
     private static let windowPreferenceDefaultsKey = "windowPreference"
     private static let lastHistoryAccountKeyDefaultsKey = "lastHistoryAccountKey"
+    private static let hideAccountEmailDefaultsKey = "hideAccountEmail"
 
     /// 当前自动刷新间隔。修改后会持久化并重建定时器。
     var refreshInterval: RefreshInterval {
@@ -155,6 +156,15 @@ final class AppModel {
         }
     }
 
+    /// 是否隐藏账号邮箱等身份信息（录屏分享时用）。
+    /// true 时界面用掩码替代邮箱，套餐、登录方式与额度数据照常显示。
+    var hideAccountEmail: Bool {
+        didSet {
+            guard oldValue != hideAccountEmail else { return }
+            UserDefaults.standard.set(hideAccountEmail, forKey: Self.hideAccountEmailDefaultsKey)
+        }
+    }
+
     init() {
         let stored = UserDefaults.standard.integer(forKey: Self.refreshIntervalDefaultsKey)
         refreshInterval = RefreshInterval(rawValue: stored) ?? .default
@@ -165,6 +175,7 @@ final class AppModel {
         ) ?? ""
         let pref = UserDefaults.standard.string(forKey: Self.windowPreferenceDefaultsKey)
         windowPreference = pref.flatMap(WindowPreference.init(rawValue:)) ?? .auto
+        hideAccountEmail = UserDefaults.standard.bool(forKey: Self.hideAccountEmailDefaultsKey)
     }
 
     /// 实际用于界面展示的快照：

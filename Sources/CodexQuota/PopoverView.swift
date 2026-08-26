@@ -85,6 +85,15 @@ struct PopoverView: View {
                     .controlSize(.small)
             }
             Button {
+                model.hideAccountEmail.toggle()
+            } label: {
+                Image(systemName: model.hideAccountEmail ? "eye.slash" : "eye")
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .foregroundStyle(model.hideAccountEmail ? Color.orange : Color.secondary)
+            .help(model.hideAccountEmail ? "账号邮箱已隐藏，点击显示" : "隐藏账号邮箱")
+            Button {
                 model.settingsDidAppear()
                 withAnimation(.easeInOut(duration: 0.15)) {
                     isShowingSettings = true
@@ -176,7 +185,10 @@ struct PopoverView: View {
                 sectionHeader("额度详情")
                 detailRow(label: "套餐", value: Self.planDisplayName(planType: installation.planType))
                 if let email = installation.accountEmail, !email.isEmpty {
-                    detailRow(label: "账号", value: email)
+                    detailRow(
+                        label: "账号",
+                        value: model.hideAccountEmail ? "••••••" : email
+                    )
                 }
                 detailRow(
                     label: "登录方式",
@@ -452,7 +464,7 @@ struct PopoverView: View {
                     Text("自动选择（优先 ChatGPT）")
                         .tag("")
                     ForEach(model.installations) { installation in
-                        Text("\(installation.displayName) · \(installation.accountLabel)")
+                        Text("\(installation.displayName) · \(installation.accountLabel(maskingEmail: model.hideAccountEmail))")
                             .tag(installation.id)
                     }
                 }

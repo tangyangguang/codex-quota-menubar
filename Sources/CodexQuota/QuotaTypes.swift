@@ -27,6 +27,17 @@ struct CodexInstallation: Identifiable, Equatable, Sendable {
         return inspectionFailed ? "不可用或未登录" : "账号信息待读取"
     }
 
+    /// 设置页下拉框用的账号标签；maskingEmail 为 true 时用掩码替代邮箱，保留套餐。
+    func accountLabel(maskingEmail: Bool) -> String {
+        guard maskingEmail, let accountEmail, !accountEmail.isEmpty else {
+            return accountLabel
+        }
+        if let planType, !planType.isEmpty {
+            return "•••••• · \(Self.displayName(forPlan: planType))"
+        }
+        return "••••••"
+    }
+
     private static func displayName(forPlan plan: String) -> String {
         switch plan {
         case "free": return "Free"
