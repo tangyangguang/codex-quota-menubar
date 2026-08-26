@@ -52,7 +52,8 @@
 - Swift 逻辑或界面改动至少运行 `swift test`。
 - 需要交付可运行应用时运行 `./build-app.sh`；该脚本会测试、构建 universal binary、重建 `outputs/Codex 额度.app` 并进行本地临时签名。
 - 只有在用户明确授权后，才运行 `CODEX_QUOTA_LIVE_TEST=1 swift test --filter readsLiveQuotaThroughSupportedAppServer`。
-- UI 改动除自动测试外，还要启动构建产物检查菜单栏、弹窗、设置和刷新状态；启动或替换用户正在运行的应用前先说明影响。
+- UI 改动除自动测试外，还要启动构建产物检查菜单栏、弹窗、设置和刷新状态。
+- 每次修改完成并构建后，直接重启正在运行的应用实例：退出旧进程并重新打开 `outputs/Codex 额度.app`，让用户立即看到最新效果，无需再询问。
 - 交付时列出改动、执行过的命令、实际结果和未验证部分。
 
 ## 规则维护
