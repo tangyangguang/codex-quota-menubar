@@ -78,7 +78,7 @@ enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
     /// 图表像素宽度远小于原始刷新次数。所有范围都限制每条曲线的绘制点数，
     /// 避免 Swift Charts 在鼠标选取时反复布局数万条 mark；原始记录仍完整保存在数据库中。
     var maximumChartPointsPerStream: Int {
-        1_500
+        600
     }
 
     func startDate(now: Date, earliest: Date?) -> Date {

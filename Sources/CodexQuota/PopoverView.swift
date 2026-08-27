@@ -158,15 +158,17 @@ struct PopoverView: View {
                     ForEach(snapshot.windows, id: \.streamID) { window in
                         metricButton(
                             id: window.streamID,
-                            title: Self.shortMetricName(window),
-                            value: "\(QuotaSnapshot.format(percent: window.remainingPercent))%"
+                            title: Self.metricSelectionTitle(window, among: snapshot.windows),
+                            value: "\(QuotaSnapshot.format(percent: window.remainingPercent))%",
+                            help: window.displayName
                         )
                     }
                     if model.creditsShouldOfferQuickSelection {
                         metricButton(
                             id: AppModel.creditsMetricID,
                             title: "Credits",
-                            value: model.displaySnapshot?.credits?.compactValueText ?? "--"
+                            value: model.displaySnapshot?.credits?.compactValueText ?? "--",
+                            help: "Credits"
                         )
                     }
                 }
@@ -174,7 +176,7 @@ struct PopoverView: View {
         }
     }
 
-    private func metricButton(id: String, title: String, value: String) -> some View {
+    private func metricButton(id: String, title: String, value: String, help: String) -> some View {
         let isSelected = model.selectedMetricID == id
             || (model.selectedMetricID == nil && id == model.displayWindow?.streamID)
         return Button {
@@ -199,6 +201,7 @@ struct PopoverView: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
+        .help("菜单栏显示：\(help)")
     }
 
     @ViewBuilder
@@ -865,6 +868,14 @@ struct PopoverView: View {
 
     private static func shortMetricName(_ window: RateWindow) -> String {
         AppModel.shortMetricName(for: window)
+    }
+
+    private static func metricSelectionTitle(_ window: RateWindow, among windows: [RateWindow]) -> String {
+        let short = shortMetricName(window)
+        let hasDuplicate = windows.filter { shortMetricName($0) == short }.count > 1
+        guard hasDuplicate else { return short }
+        if let label = window.label, !label.isEmpty { return label }
+        return window.kind.displayName(windowMinutes: window.windowMinutes)
     }
 
     private static func creditsDomain(_ values: [Double]) -> ClosedRange<Double> {

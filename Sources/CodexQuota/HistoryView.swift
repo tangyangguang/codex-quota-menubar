@@ -513,7 +513,7 @@ struct HistoryView: View {
                 .padding(.vertical, 7)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
             } else {
-                Text("移动指针查看具体数值；图表最多绘制 1,500 个点，原始记录不会抽样。")
+                Text("移动指针查看具体数值；趋势会按显示范围抽样，原始记录保持完整。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
