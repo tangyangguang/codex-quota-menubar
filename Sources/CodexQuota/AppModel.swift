@@ -257,10 +257,20 @@ final class AppModel {
 
     var menuBarMetricText: String {
         if isDisplayingCredits {
-            return "Credits \(displaySnapshot?.credits?.compactValueText ?? "--")"
+            guard let credits = displaySnapshot?.credits else { return "--" }
+            if credits.unlimited { return "∞" }
+            return credits.numericBalance.map { QuotaSnapshot.format(percent: $0) } ?? "--"
         }
         guard let window = displayWindow else { return "未%" }
-        return "\(Self.shortMetricName(for: window)) \(QuotaSnapshot.format(percent: window.remainingPercent))%"
+        return "\(QuotaSnapshot.format(percent: window.remainingPercent))%"
+    }
+
+    var menuBarAccessibilityText: String {
+        if isDisplayingCredits {
+            return "Credits \(displaySnapshot?.credits?.displayText ?? "未返回")"
+        }
+        guard let window = displayWindow else { return "额度未返回" }
+        return "\(window.displayName)剩余 \(QuotaSnapshot.format(percent: window.remainingPercent))%"
     }
 
     func selectMetric(id: String) {

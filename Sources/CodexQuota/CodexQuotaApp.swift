@@ -25,7 +25,7 @@ struct CodexQuotaApp: App {
             .onAppear {
                 model.startAutomaticRefresh()
             }
-            .accessibilityLabel("Codex 额度 \(model.menuBarLiveText)")
+            .accessibilityLabel("Codex 额度 \(model.menuBarAccessibilityText)")
         }
         .menuBarExtraStyle(.window)
 
