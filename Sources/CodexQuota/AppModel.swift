@@ -251,8 +251,7 @@ final class AppModel {
     }
 
     var creditsShouldOfferQuickSelection: Bool {
-        guard let credits = displaySnapshot?.credits else { return isDisplayingCredits }
-        return credits.isAvailable || isDisplayingCredits
+        displaySnapshot?.credits != nil || isDisplayingCredits
     }
 
     var menuBarMetricText: String {
