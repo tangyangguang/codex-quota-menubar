@@ -61,13 +61,10 @@ enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// nil 表示趋势直接读取每一条原始样本；较长范围才只在图表层抽样。
-    var maximumChartPointsPerStream: Int? {
-        switch self {
-        case .day, .week: return nil
-        case .month: return 20_000
-        case .all: return 15_000
-        }
+    /// 图表像素宽度远小于原始刷新次数。所有范围都限制每条曲线的绘制点数，
+    /// 避免 Swift Charts 在鼠标选取时反复布局数万条 mark；原始记录仍完整保存在数据库中。
+    var maximumChartPointsPerStream: Int {
+        1_500
     }
 
     func startDate(now: Date, earliest: Date?) -> Date {
