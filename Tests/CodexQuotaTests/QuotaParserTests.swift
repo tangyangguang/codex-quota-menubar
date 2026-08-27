@@ -218,6 +218,49 @@ import Testing
     #expect(credits.credits[0].expiresAt == Date(timeIntervalSince1970: 1789000000))
 }
 
+@Test func parsesOfficialCreditsWithoutTreatingBalanceAsCurrency() throws {
+    let json = """
+    {"id":3,"result":{
+      "rateLimits":{
+        "primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1787635488},
+        "credits":{"hasCredits":true,"unlimited":false,"balance":"38.50"}
+      }
+    }}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    let credits = try #require(snapshot.credits)
+    #expect(credits.hasCredits)
+    #expect(!credits.unlimited)
+    #expect(credits.balance == "38.50")
+    #expect(credits.numericBalance == 38.5)
+    #expect(credits.isAvailable)
+}
+
+@Test func parsesCreditsFromMultiBucketWhenLegacyViewOmitsThem() throws {
+    let json = """
+    {"id":3,"result":{
+      "rateLimits":{"primary":null,"secondary":null},
+      "rateLimitsByLimitId":{
+        "codex":{
+          "primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":1785635488},
+          "credits":{"hasCredits":true,"unlimited":true,"balance":null}
+        }
+      }
+    }}
+    """
+    let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
+    let credits = try #require(snapshot.credits)
+    #expect(credits.unlimited)
+    #expect(credits.balance == nil)
+    #expect(credits.isAvailable)
+}
+
+@Test func zeroCreditsAreKnownButNotAvailable() {
+    let credits = CreditsInfo(hasCredits: true, unlimited: false, balance: "0")
+    #expect(credits.numericBalance == 0)
+    #expect(!credits.isAvailable)
+}
+
 @Test func toleratesResetCreditsWithoutDetails() throws {
     let json = """
     {"id":3,"result":{

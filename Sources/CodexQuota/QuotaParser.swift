@@ -30,6 +30,10 @@ enum QuotaParser {
             rateLimitsByLimitId: result["rateLimitsByLimitId"] as? [String: Any]
         )
         let resetCredits = parseResetCredits(result["rateLimitResetCredits"] as? [String: Any])
+        let credits = parseAccountCredits(
+            rateLimits: result["rateLimits"] as? [String: Any],
+            rateLimitsByLimitId: result["rateLimitsByLimitId"] as? [String: Any]
+        )
 
         guard !windows.isEmpty else {
             throw QuotaError.noUsableWindow
@@ -39,6 +43,7 @@ enum QuotaParser {
             windows: windows,
             additionalBucketCount: additionalBucketCount,
             resetCredits: resetCredits,
+            credits: credits,
             observedAt: observedAt,
             source: .appServer,
             installation: installation
@@ -123,6 +128,7 @@ enum QuotaParser {
             windows: windows,
             additionalBucketCount: 0,
             resetCredits: nil,
+            credits: parseCredits(limits["credits"] as? [String: Any]),
             observedAt: observedAt,
             source: .sessionLog
         )
@@ -245,6 +251,36 @@ enum QuotaParser {
             label: serverLabel,
             role: role
         )
+    }
+
+    /// 兼容视图是官方的单桶快照，优先使用其中的账号级 Credits；旧版本缺失时再查多桶视图。
+    private static func parseAccountCredits(
+        rateLimits: [String: Any]?,
+        rateLimitsByLimitId: [String: Any]?
+    ) -> CreditsInfo? {
+        if let credits = parseCredits(rateLimits?["credits"] as? [String: Any]) {
+            return credits
+        }
+        guard let rateLimitsByLimitId else { return nil }
+        for key in rateLimitsByLimitId.keys.sorted() {
+            guard let bucket = rateLimitsByLimitId[key] as? [String: Any],
+                  let credits = parseCredits(bucket["credits"] as? [String: Any])
+            else { continue }
+            return credits
+        }
+        return nil
+    }
+
+    private static func parseCredits(_ value: [String: Any]?) -> CreditsInfo? {
+        guard let value else { return nil }
+        let hasCredits = (value["hasCredits"] as? Bool) ?? (value["has_credits"] as? Bool)
+        guard let hasCredits, let unlimited = value["unlimited"] as? Bool else { return nil }
+        let balance: String? = {
+            if let text = value["balance"] as? String { return text }
+            if let number = value["balance"] as? NSNumber { return number.stringValue }
+            return nil
+        }()
+        return CreditsInfo(hasCredits: hasCredits, unlimited: unlimited, balance: balance)
     }
 
     private static func parseResetCredits(_ value: [String: Any]?) -> ResetCreditInfo? {

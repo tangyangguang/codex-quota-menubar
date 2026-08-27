@@ -175,6 +175,29 @@ struct ResetCreditInfo: Equatable, Sendable {
     let credits: [ResetCreditDetail]
 }
 
+/// Codex 服务返回的官方 `CreditsSnapshot`。`balance` 没有币种字段，不能解释为现金。
+struct CreditsInfo: Equatable, Sendable {
+    let hasCredits: Bool
+    let unlimited: Bool
+    /// 保留服务端原始文本，避免落库时因浮点转换损失精度。
+    let balance: String?
+
+    var numericBalance: Double? {
+        guard let balance,
+              let decimal = Decimal(string: balance, locale: Locale(identifier: "en_US_POSIX"))
+        else { return nil }
+        let value = NSDecimalNumber(decimal: decimal).doubleValue
+        return value.isFinite && value >= 0 ? value : nil
+    }
+
+    var isAvailable: Bool {
+        if unlimited { return true }
+        guard hasCredits else { return false }
+        if let numericBalance { return numericBalance > 0 }
+        return true
+    }
+}
+
 struct QuotaSnapshot: Equatable, Sendable {
     /// 按窗口长度降序排好的所有窗口（长 → 短）。
     let windows: [RateWindow]
@@ -182,6 +205,8 @@ struct QuotaSnapshot: Equatable, Sendable {
     let additionalBucketCount: Int
     /// `rateLimitResetCredits` 摘要，没有就 nil。
     let resetCredits: ResetCreditInfo?
+    /// `RateLimitSnapshot.credits`，没有返回就为 nil。
+    let credits: CreditsInfo?
     let observedAt: Date
     let source: Source
     var installation: CodexInstallation? = nil

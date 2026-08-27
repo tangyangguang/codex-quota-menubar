@@ -23,7 +23,8 @@ private func historySnapshot(
     remaining: Double,
     resetsAt: Date,
     source: QuotaSnapshot.Source = .appServer,
-    email: String = "person@example.com"
+    email: String = "person@example.com",
+    credits: CreditsInfo? = nil
 ) -> QuotaSnapshot {
     QuotaSnapshot(
         windows: [
@@ -39,6 +40,7 @@ private func historySnapshot(
         ],
         additionalBucketCount: 1,
         resetCredits: nil,
+        credits: credits,
         observedAt: observedAt,
         source: source,
         installation: CodexInstallation(
@@ -339,6 +341,62 @@ private func historySnapshot(
         until: start.addingTimeInterval(61)
     )
     #expect(observations.isEmpty)
+}
+
+@Test func historyRecordsCreditsSeparatelyAndPreservesZero() async throws {
+    let store = try QuotaHistoryStore(databaseURL: temporaryHistoryURL())
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let reset = start.addingTimeInterval(3_600)
+    let first = historySnapshot(
+        observedAt: start,
+        remaining: 0,
+        resetsAt: reset,
+        credits: CreditsInfo(hasCredits: true, unlimited: false, balance: "38.50")
+    )
+    let second = historySnapshot(
+        observedAt: start.addingTimeInterval(30),
+        remaining: 0,
+        resetsAt: reset,
+        credits: CreditsInfo(hasCredits: true, unlimited: false, balance: "0")
+    )
+    try await store.record(snapshot: first)
+    try await store.record(snapshot: second)
+
+    let key = HistoryAccountKey.make(for: try #require(first.installation))
+    let points = try await store.creditsPoints(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31)
+    )
+    #expect(points.map(\.balance) == ["38.50", "0"])
+    #expect(points.map(\.numericBalance) == [38.5, 0])
+
+    let coverage = try await store.creditsCoverage(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31)
+    )
+    #expect(coverage.snapshotCount == 2)
+    #expect(coverage.sampleCount == 2)
+    #expect(coverage.maximumGap == 30)
+
+    let firstPage = try await store.rawCreditsSamples(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31),
+        limit: 1
+    )
+    #expect(firstPage.samples.map(\.balance) == ["0"])
+    let cursor = try #require(firstPage.nextCursor)
+    let secondPage = try await store.rawCreditsSamples(
+        accountKey: key,
+        since: start.addingTimeInterval(-1),
+        until: start.addingTimeInterval(31),
+        before: cursor,
+        limit: 1
+    )
+    #expect(secondPage.samples.map(\.balance) == ["38.50"])
+    #expect(secondPage.nextCursor == nil)
 }
 
 @Test func historyCanClearOneAccount() async throws {

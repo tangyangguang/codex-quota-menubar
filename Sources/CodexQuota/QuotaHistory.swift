@@ -167,6 +167,21 @@ struct RawHistoryPage: Equatable, Sendable {
     let nextCursor: RawHistoryCursor?
 }
 
+struct CreditsHistoryPoint: Identifiable, Equatable, Sendable {
+    let id: Int64
+    let snapshotID: Int64
+    let observedAt: Date
+    let hasCredits: Bool
+    let unlimited: Bool
+    let balance: String?
+    let numericBalance: Double?
+}
+
+struct CreditsHistoryPage: Equatable, Sendable {
+    let samples: [CreditsHistoryPoint]
+    let nextCursor: RawHistoryCursor?
+}
+
 struct HistoryPoint: Identifiable, Equatable, Sendable {
     let id: Int64
     let streamID: String
@@ -349,6 +364,27 @@ actor QuotaHistoryStore {
                         reason: reason
                     )
                 }
+            }
+            if let credits = snapshot.credits {
+                let insertCredits = try Self.prepare(
+                    db,
+                    sql: """
+                    INSERT INTO credit_samples(
+                        snapshot_id, has_credits, unlimited, balance_text, balance_value
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """
+                )
+                defer { sqlite3_finalize(insertCredits) }
+                sqlite3_bind_int64(insertCredits, 1, snapshotID)
+                sqlite3_bind_int(insertCredits, 2, credits.hasCredits ? 1 : 0)
+                sqlite3_bind_int(insertCredits, 3, credits.unlimited ? 1 : 0)
+                Self.bind(credits.balance, to: 4, in: insertCredits)
+                if let balance = credits.numericBalance {
+                    sqlite3_bind_double(insertCredits, 5, balance)
+                } else {
+                    sqlite3_bind_null(insertCredits, 5)
+                }
+                try Self.stepDone(db, statement: insertCredits)
             }
             try Self.execute(db, sql: "COMMIT")
         } catch {
@@ -605,6 +641,161 @@ actor QuotaHistoryStore {
         return values
     }
 
+    func creditsCoverage(
+        accountKey: String,
+        since: Date,
+        until: Date = Date()
+    ) throws -> HistoryCoverage {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(db, sql: """
+            WITH filtered AS (
+                SELECT s.id, s.observed_at
+                FROM snapshots s
+                JOIN credit_samples cs ON cs.snapshot_id = s.id
+                WHERE s.account_key = ? AND s.observed_at >= ? AND s.observed_at <= ?
+            ), gaps AS (
+                SELECT observed_at - LAG(observed_at) OVER (ORDER BY observed_at, id) AS gap
+                FROM filtered
+            )
+            SELECT
+                (SELECT COUNT(*) FROM filtered),
+                (SELECT MIN(observed_at) FROM filtered),
+                (SELECT MAX(observed_at) FROM filtered),
+                COALESCE((SELECT MAX(gap) FROM gaps), 0)
+            """)
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        sqlite3_bind_double(statement, 2, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, until.timeIntervalSince1970)
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        let count = Int(sqlite3_column_int64(statement, 0))
+        let first = sqlite3_column_type(statement, 1) == SQLITE_NULL
+            ? nil
+            : Date(timeIntervalSince1970: sqlite3_column_double(statement, 1))
+        let last = sqlite3_column_type(statement, 2) == SQLITE_NULL
+            ? nil
+            : Date(timeIntervalSince1970: sqlite3_column_double(statement, 2))
+        return HistoryCoverage(
+            snapshotCount: count,
+            sampleCount: count,
+            firstObservedAt: first,
+            lastObservedAt: last,
+            maximumGap: sqlite3_column_double(statement, 3)
+        )
+    }
+
+    func creditsPoints(
+        accountKey: String,
+        since: Date,
+        until: Date = Date(),
+        maximumPoints: Int = 1_500
+    ) throws -> [CreditsHistoryPoint] {
+        let db = try requireDatabase()
+        let duration = max(1, until.timeIntervalSince(since))
+        let bucketWidth = max(1, duration / Double(max(1, maximumPoints)))
+        let statement = try Self.prepare(db, sql: """
+            WITH ranked AS (
+                SELECT
+                    cs.id, cs.snapshot_id, s.observed_at, cs.has_credits, cs.unlimited,
+                    cs.balance_text, cs.balance_value,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY CAST((s.observed_at - ?) / ? AS INTEGER)
+                        ORDER BY s.observed_at DESC, cs.id DESC
+                    ) AS row_number
+                FROM credit_samples cs
+                JOIN snapshots s ON s.id = cs.snapshot_id
+                WHERE s.account_key = ? AND s.observed_at >= ? AND s.observed_at <= ?
+            )
+            SELECT id, snapshot_id, observed_at, has_credits, unlimited, balance_text, balance_value
+            FROM ranked
+            WHERE row_number = 1
+            ORDER BY observed_at ASC, id ASC
+            """)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 2, bucketWidth)
+        Self.bind(accountKey, to: 3, in: statement)
+        sqlite3_bind_double(statement, 4, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 5, until.timeIntervalSince1970)
+        return try Self.readCreditsPoints(db, statement: statement)
+    }
+
+    func rawCreditsSamples(
+        accountKey: String,
+        since: Date,
+        until: Date = Date(),
+        before cursor: RawHistoryCursor? = nil,
+        limit: Int = 500
+    ) throws -> CreditsHistoryPage {
+        let db = try requireDatabase()
+        let statement = try Self.prepare(db, sql: """
+            SELECT
+                cs.id, cs.snapshot_id, s.observed_at, cs.has_credits, cs.unlimited,
+                cs.balance_text, cs.balance_value
+            FROM credit_samples cs
+            JOIN snapshots s ON s.id = cs.snapshot_id
+            WHERE s.account_key = ?
+              AND s.observed_at >= ?
+              AND s.observed_at <= ?
+              AND (
+                    ? IS NULL
+                 OR s.observed_at < ?
+                 OR (s.observed_at = ? AND cs.id < ?)
+              )
+            ORDER BY s.observed_at DESC, cs.id DESC
+            LIMIT ?
+            """)
+        defer { sqlite3_finalize(statement) }
+        Self.bind(accountKey, to: 1, in: statement)
+        sqlite3_bind_double(statement, 2, since.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, until.timeIntervalSince1970)
+        if let cursor {
+            sqlite3_bind_double(statement, 4, cursor.observedAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 5, cursor.observedAt.timeIntervalSince1970)
+            sqlite3_bind_double(statement, 6, cursor.observedAt.timeIntervalSince1970)
+            sqlite3_bind_int64(statement, 7, cursor.sampleID)
+        } else {
+            for index in 4...7 { sqlite3_bind_null(statement, Int32(index)) }
+        }
+        let requestedLimit = max(1, limit)
+        sqlite3_bind_int(statement, 8, Int32(min(Int(Int32.max), requestedLimit + 1)))
+        var values = try Self.readCreditsPoints(db, statement: statement)
+        let hasMore = values.count > requestedLimit
+        if hasMore { values.removeLast(values.count - requestedLimit) }
+        let nextCursor = hasMore ? values.last.map {
+            RawHistoryCursor(observedAt: $0.observedAt, sampleID: $0.id)
+        } : nil
+        return CreditsHistoryPage(samples: values, nextCursor: nextCursor)
+    }
+
+    private static func readCreditsPoints(
+        _ db: OpaquePointer,
+        statement: OpaquePointer
+    ) throws -> [CreditsHistoryPoint] {
+        var values: [CreditsHistoryPoint] = []
+        var result = sqlite3_step(statement)
+        while result == SQLITE_ROW {
+            values.append(CreditsHistoryPoint(
+                id: sqlite3_column_int64(statement, 0),
+                snapshotID: sqlite3_column_int64(statement, 1),
+                observedAt: Date(timeIntervalSince1970: sqlite3_column_double(statement, 2)),
+                hasCredits: sqlite3_column_int(statement, 3) != 0,
+                unlimited: sqlite3_column_int(statement, 4) != 0,
+                balance: Self.text(statement, column: 5),
+                numericBalance: sqlite3_column_type(statement, 6) == SQLITE_NULL
+                    ? nil
+                    : sqlite3_column_double(statement, 6)
+            ))
+            result = sqlite3_step(statement)
+        }
+        guard result == SQLITE_DONE else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        return values
+    }
+
     func resetObservations(
         accountKey: String,
         since: Date,
@@ -714,6 +905,20 @@ actor QuotaHistoryStore {
             sql: "CREATE INDEX IF NOT EXISTS samples_snapshot_stream ON window_samples(snapshot_id, stream_id)"
         )
         try execute(db, sql: """
+            CREATE TABLE IF NOT EXISTS credit_samples(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                snapshot_id INTEGER NOT NULL UNIQUE REFERENCES snapshots(id) ON DELETE CASCADE,
+                has_credits INTEGER NOT NULL,
+                unlimited INTEGER NOT NULL,
+                balance_text TEXT,
+                balance_value REAL
+            )
+            """)
+        try execute(
+            db,
+            sql: "CREATE INDEX IF NOT EXISTS credits_snapshot ON credit_samples(snapshot_id)"
+        )
+        try execute(db, sql: """
             CREATE TABLE IF NOT EXISTS reset_observations(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 account_key TEXT NOT NULL,
@@ -792,7 +997,7 @@ actor QuotaHistoryStore {
                  )
               )
             """)
-        try execute(db, sql: "PRAGMA user_version=2")
+        try execute(db, sql: "PRAGMA user_version=3")
     }
 
     private static func latestSample(
