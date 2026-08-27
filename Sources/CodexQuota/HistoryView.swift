@@ -21,12 +21,15 @@ private enum HistorySection: String, CaseIterable, Identifiable {
 struct HistoryView: View {
     @Bindable var model: AppModel
     @State private var range: HistoryRange = .day
+    @State private var dataKind: HistoryDataKind = .windows
     @State private var section: HistorySection = .trend
     @State private var visibleStreamIDs: Set<String> = []
     @State private var selectedDate: Date?
     @State private var focusesYAxis = true
     @State private var rawFilter: RawHistoryFilter = .all
     @State private var isLoadingMoreRaw = false
+    @State private var isLoadingMoreCreditsRaw = false
+    @State private var selectedCreditsDate: Date?
 
     private struct LoadRequest: Hashable {
         let range: String
@@ -135,6 +138,10 @@ struct HistoryView: View {
                 }
             }
         }
+        .onChange(of: model.historyNavigationRevision, initial: true) { _, _ in
+            dataKind = model.requestedHistoryDataKind
+            if dataKind == .credits && section == .resets { section = .trend }
+        }
         .onAppear {
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
@@ -150,6 +157,18 @@ struct HistoryView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Picker("数据", selection: $dataKind) {
+                ForEach(HistoryDataKind.allCases) { value in
+                    Text(value.label).tag(value)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 210)
+            .onChange(of: dataKind) { _, value in
+                if value == .credits && section == .resets { section = .trend }
+                selectedDate = nil
+                selectedCreditsDate = nil
+            }
             Picker("时间范围", selection: $range) {
                 ForEach(HistoryRange.allCases) { value in
                     Text(value.label).tag(value)
@@ -161,26 +180,31 @@ struct HistoryView: View {
     }
 
     private var coverageBar: some View {
-        HStack(spacing: 12) {
+        let coverage = dataKind == .windows ? model.historyCoverage : model.creditsHistoryCoverage
+        return HStack(spacing: 12) {
             Picker("内容", selection: $section) {
-                ForEach(HistorySection.allCases) { item in
+                ForEach(dataKind == .windows ? HistorySection.allCases : [.trend, .raw]) { item in
                     Text(item.label).tag(item)
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 300)
+            .frame(width: dataKind == .windows ? 300 : 210)
 
-            Label("\(model.historyCoverage.snapshotCount) 次成功刷新", systemImage: "arrow.clockwise")
-            Label("\(model.historyCoverage.sampleCount) 条窗口记录", systemImage: "list.bullet.rectangle")
-            if model.historyCoverage.snapshotCount > 1 {
+            Label("\(coverage.snapshotCount) 次成功刷新", systemImage: "arrow.clockwise")
+            Label(
+                "\(coverage.sampleCount) 条\(dataKind == .windows ? "窗口" : "Credits")记录",
+                systemImage: "list.bullet.rectangle"
+            )
+            if coverage.snapshotCount > 1 {
                 Label(
-                    "最长间隔 \(Self.durationText(model.historyCoverage.maximumGap))",
+                    "最长间隔 \(Self.durationText(coverage.maximumGap))",
                     systemImage: "timer"
                 )
                 .help("刷新失败、电脑休眠或应用未运行都会形成记录间隔")
             }
             Spacer()
-            if section == .trend && model.historyChartIsSampled {
+            if section == .trend
+                && (dataKind == .windows ? model.historyChartIsSampled : model.creditsHistoryChartIsSampled) {
                 Text("趋势已抽样 · 原始记录完整")
                     .font(.caption2)
                     .foregroundStyle(.orange)
@@ -198,9 +222,16 @@ struct HistoryView: View {
                 systemImage: "person.crop.circle.badge.questionmark",
                 description: Text("成功读取一次 Codex 额度后即可查看历史。")
             )
-        } else if model.isLoadingHistory && model.historyPoints.isEmpty {
+        } else if model.isLoadingHistory
+                    && (dataKind == .windows ? model.historyPoints.isEmpty : model.creditsHistoryPoints.isEmpty) {
             ProgressView("正在读取历史…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if dataKind == .credits {
+            switch section {
+            case .trend: creditsTrendContent
+            case .raw: creditsRawContent
+            case .resets: creditsTrendContent
+            }
         } else {
             switch section {
             case .trend: trendContent
@@ -390,6 +421,180 @@ struct HistoryView: View {
         }
     }
 
+    private var creditsNumericPoints: [CreditsHistoryPoint] {
+        model.creditsHistoryPoints.filter { $0.numericBalance != nil }
+    }
+
+    private var selectedCreditsPoint: CreditsHistoryPoint? {
+        guard let selectedCreditsDate else { return nil }
+        return creditsNumericPoints.min {
+            abs($0.observedAt.timeIntervalSince(selectedCreditsDate))
+                < abs($1.observedAt.timeIntervalSince(selectedCreditsDate))
+        }
+    }
+
+    private var creditsChartXAxisDates: [Date] {
+        guard let first = creditsNumericPoints.first?.observedAt,
+              let last = creditsNumericPoints.last?.observedAt
+        else { return [] }
+        let duration = last.timeIntervalSince(first)
+        guard duration > 0 else { return [first] }
+        return (0...5).map { first.addingTimeInterval(duration * Double($0) / 5) }
+    }
+
+    @ViewBuilder
+    private var creditsTrendContent: some View {
+        if creditsNumericPoints.isEmpty {
+            ContentUnavailableView(
+                "暂无 Credits 数值历史",
+                systemImage: "chart.xyaxis.line",
+                description: Text("只有服务端返回具体 balance 后才能绘制趋势；Available 和 Unlimited 仍会保留在原始记录中。")
+            )
+        } else {
+            Chart {
+                ForEach(creditsNumericPoints) { point in
+                    if let balance = point.numericBalance {
+                        LineMark(
+                            x: .value("时间", point.observedAt),
+                            y: .value("Credits", balance)
+                        )
+                        .interpolationMethod(.stepEnd)
+                        .foregroundStyle(.tint)
+                    }
+                }
+                if let point = selectedCreditsPoint, let balance = point.numericBalance {
+                    RuleMark(x: .value("选择", point.observedAt))
+                        .foregroundStyle(.secondary)
+                    PointMark(
+                        x: .value("选中时间", point.observedAt),
+                        y: .value("选中 Credits", balance)
+                    )
+                    .symbolSize(45)
+                    .foregroundStyle(.tint)
+                }
+            }
+            .chartYScale(domain: Self.creditsDomain(creditsNumericPoints.compactMap(\.numericBalance)))
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { value in
+                    AxisGridLine().foregroundStyle(.secondary.opacity(0.22))
+                    AxisValueLabel {
+                        if let number = value.as(Double.self) {
+                            Text(QuotaSnapshot.format(percent: number))
+                        }
+                    }
+                }
+            }
+            .chartXAxis {
+                AxisMarks(preset: .aligned, values: creditsChartXAxisDates) { value in
+                    AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
+                    AxisValueLabel(format: range == .day
+                        ? .dateTime.hour().minute()
+                        : .dateTime.month().day().hour())
+                }
+            }
+            .chartYAxisLabel("Credits", position: .leading, alignment: .center)
+            .chartXAxisLabel("时间", position: .bottom, alignment: .center)
+            .chartXSelection(value: $selectedCreditsDate)
+            .frame(minHeight: 340)
+            .help("移动指针查看最接近该时刻的 Credits balance")
+            if let point = selectedCreditsPoint, let balance = point.numericBalance {
+                HStack(spacing: 12) {
+                    Text(Self.timestampFormatter.string(from: point.observedAt))
+                        .foregroundStyle(.secondary)
+                    Text("\(QuotaSnapshot.format(percent: balance)) Credits")
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                    Spacer()
+                    Text("数值来自服务端 Credits.balance，不代表特定货币")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+            } else {
+                Text("移动指针查看具体数值；图表最多绘制 1,500 个点，原始记录不会抽样。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var creditsChanges: [Int64: Double] {
+        let chronological = model.creditsHistoryRawSamples.reversed()
+        var previous: Double?
+        var changes: [Int64: Double] = [:]
+        for sample in chronological {
+            if let current = sample.numericBalance {
+                if let previous { changes[sample.id] = current - previous }
+                previous = current
+            }
+        }
+        return changes
+    }
+
+    @ViewBuilder
+    private var creditsRawContent: some View {
+        if model.creditsHistoryRawSamples.isEmpty {
+            ContentUnavailableView(
+                "暂无 Credits 历史",
+                systemImage: "clock",
+                description: Text("新版本会在每次实时刷新成功并收到 Credits 状态时记录。")
+            )
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("记录保留服务端返回的 Credits 状态；差值只表示相邻观测变化，不推断为消费或充值。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Table(model.creditsHistoryRawSamples) {
+                    TableColumn("记录时间") { sample in
+                        Text(Self.timestampFormatter.string(from: sample.observedAt)).monospacedDigit()
+                    }
+                    .width(min: 150, ideal: 170)
+                    TableColumn("Balance") { sample in
+                        Text(Self.creditsDisplayText(sample)).monospacedDigit()
+                    }
+                    .width(min: 120, ideal: 150)
+                    TableColumn("变化") { sample in
+                        if let change = creditsChanges[sample.id] {
+                            Text(Self.signedCreditsChange(change)).monospacedDigit()
+                        } else {
+                            Text("—").foregroundStyle(.secondary)
+                        }
+                    }
+                    .width(100)
+                    TableColumn("状态") { sample in
+                        Text(sample.unlimited ? "Unlimited" : (sample.hasCredits ? "Available" : "—"))
+                    }
+                    .width(100)
+                }
+                .frame(minHeight: 320)
+                HStack {
+                    Text("已载入 \(model.creditsHistoryRawSamples.count) / \(model.creditsHistoryCoverage.sampleCount) 条")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if model.creditsHistoryRawHasMore {
+                        Button {
+                            isLoadingMoreCreditsRaw = true
+                            Task {
+                                await model.loadMoreRawCreditsHistory(range: range)
+                                isLoadingMoreCreditsRaw = false
+                            }
+                        } label: {
+                            if isLoadingMoreCreditsRaw {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("加载更早记录")
+                            }
+                        }
+                        .disabled(isLoadingMoreCreditsRaw)
+                    }
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var resetContent: some View {
         if model.historyResetObservations.isEmpty {
@@ -557,6 +762,29 @@ struct HistoryView: View {
         case .monthly: return "全部月窗口"
         case .other: return "全部其他周期窗口"
         }
+    }
+
+    private static func creditsDomain(_ values: [Double]) -> ClosedRange<Double> {
+        guard let minimum = values.min(), let maximum = values.max() else { return 0...1 }
+        let span = max(1, maximum - minimum)
+        let lower = max(0, floor(minimum - span * 0.08))
+        let upper = max(lower + 1, ceil(maximum + span * 0.08))
+        return lower...upper
+    }
+
+    private static func creditsDisplayText(_ sample: CreditsHistoryPoint) -> String {
+        if sample.unlimited { return "Unlimited" }
+        if let value = sample.numericBalance {
+            return "\(QuotaSnapshot.format(percent: value)) Credits"
+        }
+        return sample.hasCredits ? "Available" : "—"
+    }
+
+    private static func signedCreditsChange(_ value: Double) -> String {
+        let text = QuotaSnapshot.format(percent: abs(value))
+        if value > 0 { return "+\(text)" }
+        if value < 0 { return "−\(text)" }
+        return "0"
     }
 
     private static func durationText(_ interval: TimeInterval) -> String {

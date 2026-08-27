@@ -44,6 +44,20 @@ enum HistoryChartScale {
     }
 }
 
+enum HistoryDataKind: String, CaseIterable, Identifiable, Sendable {
+    case windows
+    case credits
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .windows: return "额度窗口"
+        case .credits: return "Credits"
+        }
+    }
+}
+
 enum HistoryRange: String, CaseIterable, Identifiable, Sendable {
     case day
     case week

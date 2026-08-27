@@ -744,6 +744,7 @@ struct PopoverView: View {
     // MARK: - 辅助
 
     private func showHistoryWindow() {
+        model.requestHistory(model.isDisplayingCredits ? .credits : .windows)
         openWindow(id: "history")
         // LSUIElement 菜单栏应用不会自动激活新窗口。等 SwiftUI 建窗后主动前置，并收起菜单浮层。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {

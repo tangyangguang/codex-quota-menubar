@@ -83,6 +83,18 @@ final class AppModel {
         maximumGap: 0
     )
     private(set) var historyRawHasMore = false
+    private(set) var creditsHistoryPoints: [CreditsHistoryPoint] = []
+    private(set) var creditsHistoryRawSamples: [CreditsHistoryPoint] = []
+    private(set) var creditsHistoryCoverage = HistoryCoverage(
+        snapshotCount: 0,
+        sampleCount: 0,
+        firstObservedAt: nil,
+        lastObservedAt: nil,
+        maximumGap: 0
+    )
+    private(set) var creditsHistoryRawHasMore = false
+    private(set) var requestedHistoryDataKind: HistoryDataKind = .windows
+    private(set) var historyNavigationRevision = 0
     private(set) var recentHistoryPoints: [HistoryPoint] = []
     private(set) var recentCreditsPoints: [CreditsHistoryPoint] = []
     /// nil 表示继续按窗口偏好自动选择；`credits` 或 streamID 表示用户明确选择的菜单栏指标。
@@ -95,6 +107,7 @@ final class AppModel {
     @ObservationIgnored private let historyStore: QuotaHistoryStore?
     @ObservationIgnored private var automaticRefreshTimer: DispatchSourceTimer?
     @ObservationIgnored private var historyRawCursor: RawHistoryCursor?
+    @ObservationIgnored private var creditsHistoryRawCursor: RawHistoryCursor?
     @ObservationIgnored private var automaticRefreshActivity: NSObjectProtocol?
     @ObservationIgnored private var isAsleep = false
     @ObservationIgnored private var refreshRequestedWhileBusy = false
@@ -149,6 +162,11 @@ final class AppModel {
             historyRawCursor = nil
             historyRawHasMore = false
             historyCoverage = Self.emptyHistoryCoverage
+            creditsHistoryPoints = []
+            creditsHistoryRawSamples = []
+            creditsHistoryRawCursor = nil
+            creditsHistoryRawHasMore = false
+            creditsHistoryCoverage = Self.emptyHistoryCoverage
             recentHistoryPoints = []
             recentCreditsPoints = []
             selectedMetricID = nil
@@ -373,6 +391,15 @@ final class AppModel {
         historyCoverage.sampleCount > historyPoints.count
     }
 
+    var creditsHistoryChartIsSampled: Bool {
+        creditsHistoryCoverage.sampleCount > creditsHistoryPoints.count
+    }
+
+    func requestHistory(_ kind: HistoryDataKind) {
+        requestedHistoryDataKind = kind
+        historyNavigationRevision += 1
+    }
+
     func loadHistory(range: HistoryRange) async {
         guard let historyStore, let accountKey = currentHistoryAccountKey else {
             historyStreams = []
@@ -382,6 +409,11 @@ final class AppModel {
             historyRawCursor = nil
             historyRawHasMore = false
             historyCoverage = Self.emptyHistoryCoverage
+            creditsHistoryPoints = []
+            creditsHistoryRawSamples = []
+            creditsHistoryRawCursor = nil
+            creditsHistoryRawHasMore = false
+            creditsHistoryCoverage = Self.emptyHistoryCoverage
             return
         }
         isLoadingHistory = true
@@ -416,6 +448,26 @@ final class AppModel {
             historyRawSamples = rawPage.samples
             historyRawCursor = rawPage.nextCursor
             historyRawHasMore = rawPage.nextCursor != nil
+            creditsHistoryCoverage = try await historyStore.creditsCoverage(
+                accountKey: accountKey,
+                since: start,
+                until: now
+            )
+            creditsHistoryPoints = try await historyStore.creditsPoints(
+                accountKey: accountKey,
+                since: start,
+                until: now,
+                maximumPoints: range.maximumChartPointsPerStream
+            )
+            let creditsRawPage = try await historyStore.rawCreditsSamples(
+                accountKey: accountKey,
+                since: start,
+                until: now,
+                limit: 300
+            )
+            creditsHistoryRawSamples = creditsRawPage.samples
+            creditsHistoryRawCursor = creditsRawPage.nextCursor
+            creditsHistoryRawHasMore = creditsRawPage.nextCursor != nil
             historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
             historyErrorMessage = nil
         } catch {
@@ -449,6 +501,32 @@ final class AppModel {
         }
     }
 
+    func loadMoreRawCreditsHistory(range: HistoryRange) async {
+        guard
+            let historyStore,
+            let accountKey = currentHistoryAccountKey,
+            let creditsHistoryRawCursor
+        else { return }
+        do {
+            let now = Date()
+            let earliest = try await historyStore.earliestDate(accountKey: accountKey)
+            let page = try await historyStore.rawCreditsSamples(
+                accountKey: accountKey,
+                since: range.startDate(now: now, earliest: earliest),
+                until: now,
+                before: creditsHistoryRawCursor,
+                limit: 300
+            )
+            let existingIDs = Set(creditsHistoryRawSamples.map(\.id))
+            creditsHistoryRawSamples.append(contentsOf: page.samples.filter { !existingIDs.contains($0.id) })
+            self.creditsHistoryRawCursor = page.nextCursor
+            creditsHistoryRawHasMore = page.nextCursor != nil
+            historyErrorMessage = nil
+        } catch {
+            historyErrorMessage = error.localizedDescription
+        }
+    }
+
     func clearCurrentAccountHistory() async {
         guard let historyStore, let accountKey = currentHistoryAccountKey else { return }
         do {
@@ -460,6 +538,11 @@ final class AppModel {
             historyRawCursor = nil
             historyRawHasMore = false
             historyCoverage = Self.emptyHistoryCoverage
+            creditsHistoryPoints = []
+            creditsHistoryRawSamples = []
+            creditsHistoryRawCursor = nil
+            creditsHistoryRawHasMore = false
+            creditsHistoryCoverage = Self.emptyHistoryCoverage
             recentHistoryPoints = []
             recentCreditsPoints = []
             historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
