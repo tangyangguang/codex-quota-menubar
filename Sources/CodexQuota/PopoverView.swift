@@ -59,6 +59,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 16) {
             headerBar
             identityCard
+            metricSelectionSection
             bigQuota
             windowOverviewSection
             resetCreditsSection
@@ -111,22 +112,33 @@ struct PopoverView: View {
     @ViewBuilder
     private var identityCard: some View {
         if let installation = model.displaySnapshot?.installation {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(Self.planAccentColor(planType: installation.planType, accountType: installation.accountType))
-                    .frame(width: 8, height: 8)
-                Text(Self.identityTitle(for: installation))
-                    .font(.callout.weight(.medium))
-                Spacer()
-                if installation.requiresOpenaiAuth {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .help("账号需要重新走 OpenAI 认证")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Self.planAccentColor(planType: installation.planType, accountType: installation.accountType))
+                        .frame(width: 8, height: 8)
+                    Text(Self.identityTitle(for: installation))
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    if installation.requiresOpenaiAuth {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .help("账号需要重新走 OpenAI 认证")
+                    }
                 }
+                HStack {
+                    Text("Credits")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(model.displaySnapshot?.credits?.displayText ?? "—")
+                        .monospacedDigit()
+                }
+                .font(.system(size: 12))
+                .help("Codex 服务返回的 Credits.balance；没有币种信息，不代表特定货币")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color.primary.opacity(0.05))
@@ -135,8 +147,90 @@ struct PopoverView: View {
     }
 
     @ViewBuilder
+    private var metricSelectionSection: some View {
+        if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("菜单栏显示")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .tracking(0.5)
+                HStack(spacing: 6) {
+                    ForEach(snapshot.windows, id: \.streamID) { window in
+                        metricButton(
+                            id: window.streamID,
+                            title: Self.shortMetricName(window),
+                            value: "\(QuotaSnapshot.format(percent: window.remainingPercent))%"
+                        )
+                    }
+                    if model.creditsShouldOfferQuickSelection {
+                        metricButton(
+                            id: AppModel.creditsMetricID,
+                            title: "Credits",
+                            value: model.displaySnapshot?.credits?.compactValueText ?? "--"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func metricButton(id: String, title: String, value: String) -> some View {
+        let isSelected = model.selectedMetricID == id
+            || (model.selectedMetricID == nil && id == model.displayWindow?.streamID)
+        return Button {
+            model.selectMetric(id: id)
+        } label: {
+            VStack(spacing: 1) {
+                Text(title).lineLimit(1)
+                Text(value).fontWeight(.semibold).monospacedDigit().lineLimit(1)
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .padding(.horizontal, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isSelected ? Color.accentColor.opacity(0.35) : Color.clear)
+            )
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+
+    @ViewBuilder
     private var bigQuota: some View {
-        if let window = model.displayWindow {
+        if model.isDisplayingCredits {
+            VStack(alignment: .leading, spacing: 2) {
+                if let credits = model.displaySnapshot?.credits {
+                    if let balance = credits.numericBalance {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(QuotaSnapshot.format(percent: balance))
+                                .font(.system(size: 56, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .contentTransition(.numericText())
+                            Text("Credits")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text(credits.compactValueText)
+                            .font(.system(size: 36, weight: .semibold, design: .rounded))
+                    }
+                } else {
+                    Text("--")
+                        .font(.system(size: 56, weight: .semibold, design: .rounded))
+                }
+                if let window = model.displayWindow {
+                    Text("\(window.displayName)剩余 \(QuotaSnapshot.format(percent: window.remainingPercent))%")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else if let window = model.displayWindow {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(QuotaSnapshot.format(percent: window.remainingPercent))
@@ -151,7 +245,7 @@ struct PopoverView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if model.windowPreferenceIsFallback {
+            if model.windowPreferenceIsFallback && !model.isDisplayingCredits {
                 Label("当前账号未返回 \(model.windowPreference.label)，已自动回退", systemImage: "info.circle")
                     .font(.caption2)
                     .foregroundStyle(.orange)
@@ -250,9 +344,22 @@ struct PopoverView: View {
         }
     }
 
+    private var compactSelectedCreditPoint: CreditsHistoryPoint? {
+        let values = model.recentCreditsPoints.filter { $0.numericBalance != nil }
+        guard !values.isEmpty else { return nil }
+        guard let compactSelectedDate else { return values.last }
+        return values.min {
+            abs($0.observedAt.timeIntervalSince(compactSelectedDate))
+                < abs($1.observedAt.timeIntervalSince(compactSelectedDate))
+        }
+    }
+
     private var compactXAxisDates: [Date] {
-        guard let first = model.recentHistoryPoints.first?.observedAt,
-              let last = model.recentHistoryPoints.last?.observedAt
+        let dates = model.isDisplayingCredits
+            ? model.recentCreditsPoints.map(\.observedAt)
+            : model.recentHistoryPoints.map(\.observedAt)
+        guard let first = dates.first,
+              let last = dates.last
         else { return [] }
         return first == last ? [first] : [first, last]
     }
@@ -266,6 +373,15 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var trendSection: some View {
+        if model.isDisplayingCredits {
+            creditsTrendSection
+        } else {
+            quotaTrendSection
+        }
+    }
+
+    @ViewBuilder
+    private var quotaTrendSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("24 小时趋势")
@@ -328,6 +444,83 @@ struct PopoverView: View {
                 .help("移动指针查看该时刻的剩余额度")
             } else {
                 Text("历史正在累积，成功刷新两次后显示趋势。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var creditsTrendSection: some View {
+        let numericPoints = model.recentCreditsPoints.filter { $0.numericBalance != nil }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("24 小时趋势 · Credits")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .tracking(0.5)
+                if let point = compactSelectedCreditPoint, let balance = point.numericBalance {
+                    Text("\(Self.timeFormatter.string(from: point.observedAt)) · \(QuotaSnapshot.format(percent: balance))")
+                        .font(.caption.monospacedDigit().weight(.medium))
+                }
+                Spacer()
+                Button { showHistoryWindow() } label: {
+                    Label("打开历史", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            if numericPoints.count >= 2 {
+                Chart {
+                    ForEach(numericPoints) { point in
+                        if let balance = point.numericBalance {
+                            LineMark(
+                                x: .value("时间", point.observedAt),
+                                y: .value("Credits", balance)
+                            )
+                            .interpolationMethod(.stepEnd)
+                            .foregroundStyle(.tint)
+                        }
+                    }
+                    if let point = compactSelectedCreditPoint,
+                       let balance = point.numericBalance,
+                       compactSelectedDate != nil {
+                        RuleMark(x: .value("选择时间", point.observedAt))
+                            .foregroundStyle(.secondary)
+                        PointMark(
+                            x: .value("时间", point.observedAt),
+                            y: .value("Credits", balance)
+                        )
+                        .symbolSize(35)
+                        .foregroundStyle(.tint)
+                    }
+                }
+                .chartYScale(domain: Self.creditsDomain(numericPoints.compactMap(\.numericBalance)))
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.18))
+                        AxisValueLabel {
+                            if let number = value.as(Double.self) {
+                                Text(QuotaSnapshot.format(percent: number))
+                            }
+                        }
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(preset: .aligned, values: compactXAxisDates) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                        AxisValueLabel(format: .dateTime.hour().minute())
+                    }
+                }
+                .chartXSelection(value: $compactSelectedDate)
+                .frame(height: 112)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+            } else {
+                Text("Credits 历史正在累积，成功刷新两次后显示趋势。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
@@ -440,10 +633,14 @@ struct PopoverView: View {
                 ForEach(WindowPreference.allCases) { pref in
                     preferenceRow(pref: pref)
                 }
-                Text("菜单栏和面板会显示所选窗口的剩余百分比。")
+                Text("菜单栏和面板会显示所选窗口的剩余百分比；主页面可随时选择具体窗口或 Credits。")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .padding(.top, 2)
+                Toggle("窗口为 0% 且 Credits 可用时自动切换", isOn: $model.autoSwitchToCreditsWhenWindowEmpty)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .padding(.top, 4)
             }
 
             Divider()
@@ -663,6 +860,18 @@ struct PopoverView: View {
 
     private static func windowDisplayName(_ window: RateWindow) -> String {
         window.displayName
+    }
+
+    private static func shortMetricName(_ window: RateWindow) -> String {
+        AppModel.shortMetricName(for: window)
+    }
+
+    private static func creditsDomain(_ values: [Double]) -> ClosedRange<Double> {
+        guard let minimum = values.min(), let maximum = values.max() else { return 0...1 }
+        let span = max(1, maximum - minimum)
+        let lower = max(0, floor(minimum - span * 0.12))
+        let upper = max(lower + 1, ceil(maximum + span * 0.08))
+        return lower...upper
     }
 
     private static func timeRemaining(until date: Date, now: Date = Date()) -> String {

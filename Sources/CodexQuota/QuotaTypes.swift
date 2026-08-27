@@ -196,6 +196,20 @@ struct CreditsInfo: Equatable, Sendable {
         if let numericBalance { return numericBalance > 0 }
         return true
     }
+
+    var displayText: String {
+        if unlimited { return "Unlimited" }
+        if let numericBalance {
+            return "\(QuotaSnapshot.format(percent: numericBalance)) Credits"
+        }
+        return hasCredits ? "Available" : "—"
+    }
+
+    var compactValueText: String {
+        if unlimited { return "Unlimited" }
+        if let numericBalance { return QuotaSnapshot.format(percent: numericBalance) }
+        return hasCredits ? "Available" : "—"
+    }
 }
 
 struct QuotaSnapshot: Equatable, Sendable {

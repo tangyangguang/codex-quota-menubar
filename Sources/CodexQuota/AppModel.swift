@@ -84,6 +84,9 @@ final class AppModel {
     )
     private(set) var historyRawHasMore = false
     private(set) var recentHistoryPoints: [HistoryPoint] = []
+    private(set) var recentCreditsPoints: [CreditsHistoryPoint] = []
+    /// nil 表示继续按窗口偏好自动选择；`credits` 或 streamID 表示用户明确选择的菜单栏指标。
+    private(set) var selectedMetricID: String?
     private(set) var historyDatabaseSizeBytes: Int64 = 0
     private(set) var historyErrorMessage: String?
     private(set) var isLoadingHistory = false
@@ -96,6 +99,7 @@ final class AppModel {
     @ObservationIgnored private var isAsleep = false
     @ObservationIgnored private var refreshRequestedWhileBusy = false
     @ObservationIgnored private var didRegisterSleepWakeObservers = false
+    @ObservationIgnored private var metricSelectionAccountKey: String?
 
     private static let emptyHistoryCoverage = HistoryCoverage(
         snapshotCount: 0,
@@ -109,6 +113,9 @@ final class AppModel {
     private static let windowPreferenceDefaultsKey = "windowPreference"
     private static let lastHistoryAccountKeyDefaultsKey = "lastHistoryAccountKey"
     private static let hideAccountEmailDefaultsKey = "hideAccountEmail"
+    private static let metricSelectionsDefaultsKey = "menuBarMetricSelectionsByAccount"
+    private static let autoSwitchToCreditsDefaultsKey = "autoSwitchToCreditsWhenWindowEmpty"
+    static let creditsMetricID = "credits"
 
     /// 当前自动刷新间隔。修改后会持久化并重建定时器。
     var refreshInterval: RefreshInterval {
@@ -143,6 +150,9 @@ final class AppModel {
             historyRawHasMore = false
             historyCoverage = Self.emptyHistoryCoverage
             recentHistoryPoints = []
+            recentCreditsPoints = []
+            selectedMetricID = nil
+            metricSelectionAccountKey = nil
             refresh()
         }
     }
@@ -152,6 +162,10 @@ final class AppModel {
         didSet {
             guard oldValue != windowPreference else { return }
             UserDefaults.standard.set(windowPreference.rawValue, forKey: Self.windowPreferenceDefaultsKey)
+            if selectedMetricID != Self.creditsMetricID {
+                selectedMetricID = nil
+                persistMetricSelection()
+            }
             reloadRecentHistory()
         }
     }
@@ -162,6 +176,17 @@ final class AppModel {
         didSet {
             guard oldValue != hideAccountEmail else { return }
             UserDefaults.standard.set(hideAccountEmail, forKey: Self.hideAccountEmailDefaultsKey)
+        }
+    }
+
+    /// 可选规则：当前选中的百分比窗口明确为 0 且 Credits 可用时，切换菜单栏指标。
+    var autoSwitchToCreditsWhenWindowEmpty: Bool {
+        didSet {
+            guard oldValue != autoSwitchToCreditsWhenWindowEmpty else { return }
+            UserDefaults.standard.set(
+                autoSwitchToCreditsWhenWindowEmpty,
+                forKey: Self.autoSwitchToCreditsDefaultsKey
+            )
         }
     }
 
@@ -176,6 +201,10 @@ final class AppModel {
         let pref = UserDefaults.standard.string(forKey: Self.windowPreferenceDefaultsKey)
         windowPreference = pref.flatMap(WindowPreference.init(rawValue:)) ?? .auto
         hideAccountEmail = UserDefaults.standard.bool(forKey: Self.hideAccountEmailDefaultsKey)
+        autoSwitchToCreditsWhenWindowEmpty = UserDefaults.standard.bool(
+            forKey: Self.autoSwitchToCreditsDefaultsKey
+        )
+        selectedMetricID = nil
     }
 
     /// 实际用于界面展示的快照：
@@ -191,7 +220,51 @@ final class AppModel {
     /// nil 表示"完全没有数据"。
     var displayWindow: RateWindow? {
         guard let snapshot = displaySnapshot else { return nil }
+        if let selectedMetricID,
+           selectedMetricID != Self.creditsMetricID,
+           let selected = snapshot.windows.first(where: { $0.streamID == selectedMetricID }) {
+            return selected
+        }
         return Self.selectWindow(from: snapshot.windows, preference: windowPreference)
+    }
+
+    var isDisplayingCredits: Bool {
+        selectedMetricID == Self.creditsMetricID
+    }
+
+    var creditsShouldOfferQuickSelection: Bool {
+        guard let credits = displaySnapshot?.credits else { return isDisplayingCredits }
+        return credits.isAvailable || isDisplayingCredits
+    }
+
+    var menuBarMetricText: String {
+        if isDisplayingCredits {
+            return "Credits \(displaySnapshot?.credits?.compactValueText ?? "--")"
+        }
+        guard let window = displayWindow else { return "未%" }
+        return "\(Self.shortMetricName(for: window)) \(QuotaSnapshot.format(percent: window.remainingPercent))%"
+    }
+
+    func selectMetric(id: String) {
+        guard id == Self.creditsMetricID
+                || displaySnapshot?.windows.contains(where: { $0.streamID == id }) == true
+        else { return }
+        selectedMetricID = id
+        persistMetricSelection()
+        reloadRecentHistory()
+    }
+
+    nonisolated static func shortMetricName(for window: RateWindow) -> String {
+        switch window.kind {
+        case .weekly: return "周"
+        case .monthly: return "月"
+        case .short:
+            let hours = window.windowMinutes / 60
+            if abs(hours - hours.rounded()) < 0.001 { return "\(Int(hours.rounded()))h" }
+            return window.kind.displayName(windowMinutes: window.windowMinutes)
+        case .other:
+            return window.kind.displayName(windowMinutes: window.windowMinutes)
+        }
     }
 
     /// 用户选了某个偏好，但当前账号没返回对应 kind 的窗口时为 true；UI 用于追加提示。
@@ -212,10 +285,7 @@ final class AppModel {
         displaySnapshot != nil && snapshot?.source != .appServer
     }
 
-    var menuBarText: String {
-        guard let window = displayWindow else { return "未%" }
-        return "\(QuotaSnapshot.format(percent: window.remainingPercent))%"
-    }
+    var menuBarText: String { menuBarMetricText }
 
     /// 菜单栏统一入口：refresher 失败时也保留最近一次可信数字，而不是强行显示"未"，
     /// 避免"成功 → 失败 → 成功"的 30 秒周期里数字在数字和"未"之间来回跳。
@@ -263,6 +333,8 @@ final class AppModel {
                 let value = try await provider.fetch(preferredExecutable: preferred)
                 snapshot = value
                 mergeInstallation(from: value)
+                restoreMetricSelectionIfNeeded(for: value)
+                applyAutomaticMetricRuleIfNeeded()
                 // 只有 app-server 实时数据才记为"可信"，用于失败时回退显示。
                 // sessionLog 路径不污染 lastReliableSnapshot。
                 if value.source == .appServer {
@@ -389,6 +461,7 @@ final class AppModel {
             historyRawHasMore = false
             historyCoverage = Self.emptyHistoryCoverage
             recentHistoryPoints = []
+            recentCreditsPoints = []
             historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
             historyRevision += 1
             historyErrorMessage = nil
@@ -426,24 +499,68 @@ final class AppModel {
     }
 
     private func loadRecentHistory() async {
-        guard
-            let historyStore,
-            let accountKey = currentHistoryAccountKey,
-            let streamID = displayWindow?.streamID
-        else {
+        guard let historyStore, let accountKey = currentHistoryAccountKey else {
             recentHistoryPoints = []
+            recentCreditsPoints = []
             return
         }
         do {
-            let values = try await historyStore.points(
-                accountKey: accountKey,
-                since: Date().addingTimeInterval(-24 * 60 * 60),
-                maximumPointsPerStream: 180
-            )
-            recentHistoryPoints = values.filter { $0.streamID == streamID }
+            if isDisplayingCredits {
+                recentCreditsPoints = try await historyStore.creditsPoints(
+                    accountKey: accountKey,
+                    since: Date().addingTimeInterval(-24 * 60 * 60),
+                    maximumPoints: 180
+                )
+                recentHistoryPoints = []
+            } else if let streamID = displayWindow?.streamID {
+                let values = try await historyStore.points(
+                    accountKey: accountKey,
+                    since: Date().addingTimeInterval(-24 * 60 * 60),
+                    maximumPointsPerStream: 180
+                )
+                recentHistoryPoints = values.filter { $0.streamID == streamID }
+                recentCreditsPoints = []
+            } else {
+                recentHistoryPoints = []
+                recentCreditsPoints = []
+            }
         } catch {
             historyErrorMessage = error.localizedDescription
         }
+    }
+
+    private func restoreMetricSelectionIfNeeded(for value: QuotaSnapshot) {
+        guard let installation = value.installation else { return }
+        let accountKey = HistoryAccountKey.make(for: installation)
+        guard metricSelectionAccountKey != accountKey else { return }
+        metricSelectionAccountKey = accountKey
+        let selections = UserDefaults.standard.dictionary(
+            forKey: Self.metricSelectionsDefaultsKey
+        ) as? [String: String]
+        selectedMetricID = selections?[accountKey]
+    }
+
+    private func applyAutomaticMetricRuleIfNeeded() {
+        guard autoSwitchToCreditsWhenWindowEmpty,
+              !isDisplayingCredits,
+              displayWindow?.remainingPercent == 0,
+              displaySnapshot?.credits?.isAvailable == true
+        else { return }
+        selectedMetricID = Self.creditsMetricID
+        persistMetricSelection()
+    }
+
+    private func persistMetricSelection() {
+        guard let accountKey = metricSelectionAccountKey ?? currentHistoryAccountKey else { return }
+        var selections = UserDefaults.standard.dictionary(
+            forKey: Self.metricSelectionsDefaultsKey
+        ) as? [String: String] ?? [:]
+        if let selectedMetricID {
+            selections[accountKey] = selectedMetricID
+        } else {
+            selections.removeValue(forKey: accountKey)
+        }
+        UserDefaults.standard.set(selections, forKey: Self.metricSelectionsDefaultsKey)
     }
 
     func startAutomaticRefresh() {
