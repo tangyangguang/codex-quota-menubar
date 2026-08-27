@@ -112,30 +112,19 @@ struct PopoverView: View {
     @ViewBuilder
     private var identityCard: some View {
         if let installation = model.displaySnapshot?.installation {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(Self.planAccentColor(planType: installation.planType, accountType: installation.accountType))
-                        .frame(width: 8, height: 8)
-                    Text(Self.identityTitle(for: installation))
-                        .font(.callout.weight(.medium))
-                    Spacer()
-                    if installation.requiresOpenaiAuth {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .help("账号需要重新走 OpenAI 认证")
-                    }
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Self.planAccentColor(planType: installation.planType, accountType: installation.accountType))
+                    .frame(width: 8, height: 8)
+                Text(Self.identityTitle(for: installation))
+                    .font(.callout.weight(.medium))
+                Spacer()
+                if installation.requiresOpenaiAuth {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .help("账号需要重新走 OpenAI 认证")
                 }
-                HStack {
-                    Text("Credits")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(model.displaySnapshot?.credits?.displayText ?? "—")
-                        .monospacedDigit()
-                }
-                .font(.system(size: 12))
-                .help("Codex 服务返回的 Credits.balance；没有币种信息，不代表特定货币")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -214,7 +203,6 @@ struct PopoverView: View {
                             Text(QuotaSnapshot.format(percent: balance))
                                 .font(.system(size: 56, weight: .semibold, design: .rounded))
                                 .monospacedDigit()
-                                .contentTransition(.numericText())
                             Text("Credits")
                                 .font(.title3)
                                 .foregroundStyle(.secondary)
@@ -231,15 +219,16 @@ struct PopoverView: View {
                     Text("\(window.displayName)剩余 \(QuotaSnapshot.format(percent: window.remainingPercent))%")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
+            .frame(height: 88, alignment: .topLeading)
         } else if let window = model.displayWindow {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(QuotaSnapshot.format(percent: window.remainingPercent))
                         .font(.system(size: 56, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                        .contentTransition(.numericText())
                     Text("%")
                         .font(.title2)
                         .foregroundStyle(.secondary)
@@ -247,7 +236,9 @@ struct PopoverView: View {
                 Text("\(WindowKindDisplay.subtitle(for: window)) · \(Self.timeRemaining(until: window.resetsAt))后重置")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            .frame(height: 88, alignment: .topLeading)
             if model.windowPreferenceIsFallback && !model.isDisplayingCredits {
                 Label("当前账号未返回 \(model.windowPreference.label)，已自动回退", systemImage: "info.circle")
                     .font(.caption2)
@@ -257,12 +248,12 @@ struct PopoverView: View {
             Text("正在读取额度…")
                 .font(.title3)
                 .foregroundStyle(.secondary)
-                .frame(height: 70, alignment: .leading)
+                .frame(height: 88, alignment: .leading)
         } else {
             Text("暂无额度数据")
                 .font(.title3)
                 .foregroundStyle(.secondary)
-                .frame(height: 70, alignment: .leading)
+                .frame(height: 88, alignment: .leading)
         }
 
         if let error = model.errorMessage {
@@ -301,7 +292,7 @@ struct PopoverView: View {
     private var windowOverviewSection: some View {
         if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("额度窗口")
+                sectionHeader("额度概览")
                 ForEach(snapshot.windows, id: \.streamID) { window in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(Self.windowDisplayName(window))
@@ -316,6 +307,16 @@ struct PopoverView: View {
                     .font(.system(size: 12))
                     .help("\(Self.dateFormatter.string(from: window.resetsAt)) 重置 · \(Self.windowLengthText(minutes: window.windowMinutes))")
                 }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Credits")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(snapshot.credits?.displayText ?? "—")
+                        .fontWeight(model.isDisplayingCredits ? .semibold : .regular)
+                        .monospacedDigit()
+                }
+                .font(.system(size: 12))
+                .help("Codex 服务返回的 Credits.balance；没有币种信息，不代表特定货币")
             }
         }
     }
