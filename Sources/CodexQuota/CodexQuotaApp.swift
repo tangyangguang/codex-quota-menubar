@@ -17,10 +17,14 @@ struct CodexQuotaApp: App {
                 Image(systemName: "terminal")
                 Text(model.menuBarLiveText)
                     .monospacedDigit()
-                if model.hasDataWarning {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: 48, alignment: .trailing)
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .frame(width: 9)
+                    .opacity(model.hasDataWarning ? 1 : 0)
+                    .accessibilityHidden(!model.hasDataWarning)
             }
             .onAppear {
                 model.startAutomaticRefresh()
