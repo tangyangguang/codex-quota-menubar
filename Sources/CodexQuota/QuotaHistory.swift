@@ -298,6 +298,17 @@ actor QuotaHistoryStore {
         connection = SQLiteConnection(handle: opened)
     }
 
+    /// 读取当前数据库 schema 版本；全新数据库为 0。
+    private static func userVersion(_ db: OpaquePointer) throws -> Int {
+        let statement = try prepare(db, sql: "PRAGMA user_version")
+        defer { sqlite3_finalize(statement) }
+        let result = sqlite3_step(statement)
+        guard result == SQLITE_ROW else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        return Int(sqlite3_column_int64(statement, 0))
+    }
+
     func record(snapshot: QuotaSnapshot) throws {
         guard snapshot.source == .appServer,
               let installation = snapshot.installation,
@@ -886,6 +897,7 @@ actor QuotaHistoryStore {
         try execute(db, sql: "PRAGMA journal_mode=WAL")
         try execute(db, sql: "PRAGMA synchronous=NORMAL")
         try execute(db, sql: "PRAGMA foreign_keys=ON")
+        let existingVersion = try userVersion(db)
         try execute(db, sql: """
             CREATE TABLE IF NOT EXISTS snapshots(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -953,6 +965,10 @@ actor QuotaHistoryStore {
             db,
             sql: "CREATE INDEX IF NOT EXISTS reset_observations_account_time ON reset_observations(account_key, interval_end)"
         )
+        // 重置事件回填是对全量 window_samples 的窗口函数扫描，数据量大时成本很高；
+        // 只在 schema 版本低于 3 时执行一次，之后靠写入路径逐条检测，
+        // 避免每次启动都全表扫描（user_version 只写不读会导致回填反复执行）。
+        guard existingVersion < 3 else { return }
         // 首次升级时从未经抽样的原始相邻记录回填。滚动 resetsAt 的小幅平移不会被误判。
         try execute(db, sql: """
             INSERT OR IGNORE INTO reset_observations(

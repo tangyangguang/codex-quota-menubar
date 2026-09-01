@@ -9,7 +9,7 @@ struct QuotaProvider: Sendable {
     func fetch(preferredExecutable: String? = nil) async throws -> QuotaSnapshot {
         if let preferredExecutable {
             guard FileManager.default.isExecutableFile(atPath: preferredExecutable) else {
-                throw QuotaError.noCodexBinary
+                throw QuotaError.selectedBinaryUnavailable(preferredExecutable)
             }
             return try await runAppServer(installation: Self.installation(for: preferredExecutable))
         }
@@ -67,12 +67,12 @@ struct QuotaProvider: Sendable {
         let lockedPath = UserDefaults.standard.string(
             forKey: Self.lockedInstallationDefaultsKey
         )
-        let ordered = candidates.sorted { lhs, rhs in
-            // 锁定的安装排第一；其余保持原顺序。
-            if lhs.path == lockedPath { return true }
-            if rhs.path == lockedPath { return false }
-            return false
-        }
+        // 锁定的安装排第一，其余保持 candidates 的原始顺序。
+        // 用分区拼接而不是 sorted：sorted 不保证稳定，比较器对非锁定元素
+        // 双向返回 false 时依赖稳定性，语义上不可靠。
+        let locked = candidates.filter { $0.path == lockedPath }
+        let rest = candidates.filter { $0.path != lockedPath }
+        let ordered = locked + rest
 
         var firstError: Error?
         for installation in ordered {
@@ -197,6 +197,8 @@ private final class AppServerOperation: @unchecked Sendable {
     private var finished = false
     private var buffer = Data()
     private var process: Process?
+    /// 子进程 stderr 尾部（上限 4KB），失败时附到错误信息里帮助诊断。
+    private var stderrBuffer = Data()
     private var accountResponseReceived = false
     private var accountInfo: CodexAccountInfo?
     private var rateLimitResponse: Data?
@@ -228,9 +230,12 @@ private final class AppServerOperation: @unchecked Sendable {
             guard !data.isEmpty else { return }
             self?.consume(data)
         }
-        // 必须持续排空 stderr，否则异常版本大量输出时可能填满管道并卡住子进程。
-        errors.fileHandleForReading.readabilityHandler = { handle in
-            _ = handle.availableData
+        // 必须持续排空 stderr，否则异常版本大量输出时可能填满管道并卡住子进程；
+        // 同时保留尾部内容，失败时给用户一个可诊断的原因，而不是只有“进程退出（1）”。
+        errors.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else { return }
+            self?.appendStderr(data)
         }
         process.terminationHandler = { [weak self] process in
             self?.finishIfNeeded(.failure(
@@ -258,6 +263,39 @@ private final class AppServerOperation: @unchecked Sendable {
     }
 
     /// 强制终止子进程，并在短暂宽限后确保它已退出（terminate 未生效则 SIGKILL 兑底）。
+    private func appendStderr(_ data: Data) {
+        lock.lock()
+        stderrBuffer.append(data)
+        let limit = 4_096
+        if stderrBuffer.count > limit {
+            stderrBuffer.removeFirst(stderrBuffer.count - limit)
+        }
+        lock.unlock()
+    }
+
+    /// 从 stderr 尾部提取一行可读摘要，拼进失败原因。
+    private func decoratedFailure(_ result: Result<QuotaSnapshot, Error>) -> Result<QuotaSnapshot, Error> {
+        guard case .failure(let error) = result else { return result }
+        lock.lock()
+        let tail = String(decoding: stderrBuffer, as: UTF8.self)
+        lock.unlock()
+        let trimmed = tail
+            .split(whereSeparator: { $0.isNewline })
+            .last?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return result }
+        let suffix = String(trimmed.suffix(200))
+        if let quotaError = error as? QuotaError {
+            switch quotaError {
+            case .appServer(let message):
+                return .failure(QuotaError.appServer("\(message)（codex：\(suffix)）"))
+            default:
+                return .failure(QuotaError.appServer("\(quotaError.errorDescription ?? "读取失败")（codex：\(suffix)）"))
+            }
+        }
+        return .failure(QuotaError.appServer("\(error.localizedDescription)（codex：\(suffix)）"))
+    }
+
     private func forceTerminate(_ process: Process) {
         guard process.isRunning else { return }
         process.terminate()
@@ -365,7 +403,7 @@ private final class AppServerOperation: @unchecked Sendable {
         if let processToCleanup, processToCleanup.isRunning {
             forceTerminate(processToCleanup)
         }
-        continuation.resume(with: result)
+        continuation.resume(with: decoratedFailure(result))
         keepAlive = nil
     }
 }

@@ -147,6 +147,42 @@ private func historySnapshot(
     #expect(observations[0].reason == .both)
 }
 
+@Test func reopeningStoreDoesNotRerunMigrationBackfill() async throws {
+    let url = try temporaryHistoryURL()
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let key: String
+    do {
+        let store = try QuotaHistoryStore(databaseURL: url)
+        let first = historySnapshot(
+            observedAt: start,
+            remaining: 10,
+            resetsAt: start.addingTimeInterval(300)
+        )
+        let second = historySnapshot(
+            observedAt: start.addingTimeInterval(30),
+            remaining: 100,
+            resetsAt: start.addingTimeInterval(300 * 60 + 300)
+        )
+        try await store.record(snapshot: first)
+        try await store.record(snapshot: second)
+        key = HistoryAccountKey.make(for: try #require(first.installation))
+        let firstPass = try await store.resetObservations(
+            accountKey: key,
+            since: Date(timeIntervalSince1970: 0),
+            until: Date(timeIntervalSince1970: 1_900_000_000)
+        )
+        #expect(firstPass.count == 1)
+    }
+    // 重新打开同一数据库：user_version 门控应跳过重回填，结果不变且不重复。
+    let reopened = try QuotaHistoryStore(databaseURL: url)
+    let secondPass = try await reopened.resetObservations(
+        accountKey: key,
+        since: Date(timeIntervalSince1970: 0),
+        until: Date(timeIntervalSince1970: 1_900_000_000)
+    )
+    #expect(secondPass.count == 1)
+}
+
 @Test func historyRecordsEverySuccessfulRefresh() async throws {
     let store = try QuotaHistoryStore(databaseURL: temporaryHistoryURL())
     let start = Date(timeIntervalSince1970: 1_800_000_000)

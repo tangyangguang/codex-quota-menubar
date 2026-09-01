@@ -8,6 +8,8 @@ struct PopoverView: View {
     @State private var isShowingSettings = false
     @State private var isConfirmingHistoryClear = false
     @State private var compactSelectedDate: Date?
+    @State private var diagnosticMessage: String?
+    @State private var isRunningDiagnostic = false
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -50,6 +52,14 @@ struct PopoverView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("此操作不可撤销，不会影响 Codex 登录态或服务端额度。")
+        }
+        .alert("本地会话诊断", isPresented: Binding(
+            get: { diagnosticMessage != nil },
+            set: { if !$0 { diagnosticMessage = nil } }
+        )) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text(diagnosticMessage ?? "")
         }
     }
 
@@ -567,16 +577,16 @@ struct PopoverView: View {
                 }
                 .font(.system(size: 12))
             }
-            // 下次刷新：基于 observedAt + refreshInterval 推算
-            if let observedAt = model.displaySnapshot?.observedAt {
-                let next = observedAt.addingTimeInterval(model.refreshInterval.seconds)
+            // 下次刷新：直接显示定时器的下一次计划触发时刻；
+            // 刷新失败时该时间仍然有效（定时器继续跑），不会再出现“下次刷新在过去”的矛盾。
+            if let next = model.nextScheduledRefreshAt {
                 HStack(spacing: 8) {
                     Text("下次刷新")
                         .foregroundStyle(.secondary)
                     Spacer()
                     Text(Self.nextRefreshFormatter.string(from: next))
                         .monospacedDigit()
-                    Text("（\(model.refreshInterval.label)后）")
+                    Text("（\(model.refreshInterval.label)周期）")
                         .foregroundStyle(.tertiary)
                 }
                 .font(.system(size: 12))
@@ -705,6 +715,35 @@ struct PopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.caption)
+            }
+
+            Divider()
+
+            // 诊断
+            VStack(alignment: .leading, spacing: 5) {
+                Text("诊断")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button {
+                        isRunningDiagnostic = true
+                        Task {
+                            diagnosticMessage = await model.loadLocalSessionDiagnostic()
+                            isRunningDiagnostic = false
+                        }
+                    } label: {
+                        if isRunningDiagnostic {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("读取本地会话快照", systemImage: "stethoscope")
+                        }
+                    }
+                    .disabled(isRunningDiagnostic)
+                    Spacer()
+                }
+                Text("app-server 不可用时的只读诊断：读取 ~/.codex/sessions 中最近的额度快照，不写入历史。")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
 
             Divider()

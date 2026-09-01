@@ -103,8 +103,14 @@ final class AppModel {
     private(set) var historyErrorMessage: String?
     private(set) var isLoadingHistory = false
     private(set) var historyRevision = 0
+    /// 下一次自动刷新的计划时刻（休眠/暂停时为 nil）。UI 直接展示，不再用
+    /// observedAt + 间隔倒推——刷新持续失败时倒推值会停在过去。
+    private(set) var nextScheduledRefreshAt: Date?
     private let provider = QuotaProvider()
-    @ObservationIgnored private let historyStore: QuotaHistoryStore?
+    /// 历史数据库在后台 actor 上异步打开（迁移可能扫全表，不能堵主线程）；
+    /// 打开完成前的刷新会跳过历史记录，不影响额度展示。
+    @ObservationIgnored private var historyStore: QuotaHistoryStore?
+    @ObservationIgnored private var didBootstrapHistoryStore = false
     @ObservationIgnored private var automaticRefreshTimer: DispatchSourceTimer?
     @ObservationIgnored private var historyRawCursor: RawHistoryCursor?
     @ObservationIgnored private var creditsHistoryRawCursor: RawHistoryCursor?
@@ -113,6 +119,14 @@ final class AppModel {
     @ObservationIgnored private var refreshRequestedWhileBusy = false
     @ObservationIgnored private var didRegisterSleepWakeObservers = false
     @ObservationIgnored private var metricSelectionAccountKey: String?
+    /// “窗口 0% 自动切 Credits”触发后的临时状态：仅本次运行有效，不写持久化；
+    /// 窗口恢复后自动切回，用户手动选择指标时立即取消。
+    @ObservationIgnored private var didAutoSwitchToCredits = false
+    /// 历史加载代际计数：快速切换范围/账号时，过期任务的结果不得写回界面。
+    @ObservationIgnored private var historyLoadGeneration = 0
+    /// 最近一次历史加载对应的范围与账号；相同则自动刷新不重置 raw 分页。
+    @ObservationIgnored private var loadedHistoryRange: HistoryRange?
+    @ObservationIgnored private var loadedHistoryAccountKey: String?
 
     private static let emptyHistoryCoverage = HistoryCoverage(
         snapshotCount: 0,
@@ -171,6 +185,10 @@ final class AppModel {
             recentCreditsPoints = []
             selectedMetricID = nil
             metricSelectionAccountKey = nil
+            didAutoSwitchToCredits = false
+            loadedHistoryRange = nil
+            loadedHistoryAccountKey = nil
+            historyLoadGeneration += 1
             refresh()
         }
     }
@@ -212,10 +230,18 @@ final class AppModel {
         let stored = UserDefaults.standard.integer(forKey: Self.refreshIntervalDefaultsKey)
         refreshInterval = RefreshInterval(rawValue: stored) ?? .default
         installations = QuotaProvider.availableInstallations()
-        historyStore = try? QuotaHistoryStore()
-        selectedInstallationID = UserDefaults.standard.string(
+        let storedInstallationID = UserDefaults.standard.string(
             forKey: Self.selectedInstallationDefaultsKey
         ) ?? ""
+        // 持久化的选中安装可能已被卸载/移动：启动时校验，失效就回退自动模式，
+        // 避免后续刷新一直报“未检测到 Codex”而界面看起来像没选过。
+        if !storedInstallationID.isEmpty,
+           !FileManager.default.isExecutableFile(atPath: storedInstallationID) {
+            UserDefaults.standard.removeObject(forKey: Self.selectedInstallationDefaultsKey)
+            selectedInstallationID = ""
+        } else {
+            selectedInstallationID = storedInstallationID
+        }
         let pref = UserDefaults.standard.string(forKey: Self.windowPreferenceDefaultsKey)
         windowPreference = pref.flatMap(WindowPreference.init(rawValue:)) ?? .auto
         hideAccountEmail = UserDefaults.standard.bool(forKey: Self.hideAccountEmailDefaultsKey)
@@ -260,7 +286,7 @@ final class AppModel {
             if credits.unlimited { return "∞" }
             return credits.numericBalance.map { QuotaSnapshot.format(percent: $0) } ?? "--"
         }
-        guard let window = displayWindow else { return "未%" }
+        guard let window = displayWindow else { return "--" }
         return "\(QuotaSnapshot.format(percent: window.remainingPercent))%"
     }
 
@@ -276,6 +302,8 @@ final class AppModel {
         guard id == Self.creditsMetricID
                 || displaySnapshot?.windows.contains(where: { $0.streamID == id }) == true
         else { return }
+        // 用户手动选择后，自动切换规则不再接管。
+        didAutoSwitchToCredits = false
         selectedMetricID = id
         persistMetricSelection()
         reloadRecentHistory()
@@ -354,6 +382,9 @@ final class AppModel {
             return
         }
         isRefreshing = true
+        // activity 只在请求进行期间持有（最长约 8 秒超时），避免全天抑制 App Nap
+        // 带来的持续能耗；定时器本身用 DispatchSource，休眠由睡眠通知处理。
+        beginAutomaticRefreshActivity()
         Task {
             do {
                 let preferred = selectedInstallationID.isEmpty ? nil : selectedInstallationID
@@ -361,7 +392,8 @@ final class AppModel {
                 snapshot = value
                 mergeInstallation(from: value)
                 restoreMetricSelectionIfNeeded(for: value)
-                applyAutomaticMetricRuleIfNeeded()
+                revertAutomaticMetricSwitchIfRecovered(for: value)
+                applyAutomaticMetricRuleIfNeeded(for: value)
                 // 只有 app-server 实时数据才记为"可信"，用于失败时回退显示。
                 // sessionLog 路径不污染 lastReliableSnapshot。
                 if value.source == .appServer {
@@ -375,6 +407,7 @@ final class AppModel {
                 errorMessage = error.localizedDescription
             }
             isRefreshing = false
+            endAutomaticRefreshActivity()
             if refreshRequestedWhileBusy {
                 refreshRequestedWhileBusy = false
                 refresh()
@@ -410,6 +443,8 @@ final class AppModel {
     }
 
     func loadHistory(range: HistoryRange) async {
+        historyLoadGeneration += 1
+        let generation = historyLoadGeneration
         guard let historyStore, let accountKey = currentHistoryAccountKey else {
             historyStreams = []
             historyPoints = []
@@ -423,63 +458,85 @@ final class AppModel {
             creditsHistoryRawCursor = nil
             creditsHistoryRawHasMore = false
             creditsHistoryCoverage = Self.emptyHistoryCoverage
+            loadedHistoryRange = nil
+            loadedHistoryAccountKey = nil
             return
         }
         isLoadingHistory = true
         defer { isLoadingHistory = false }
+        // 同范围同账号的自动刷新（每 30 秒）只更新图表，不重置用户翻页的原始记录；
+        // 切范围、切账号后的加载才重新取第一页。
+        let preserveRawPages = loadedHistoryRange == range
+            && loadedHistoryAccountKey == accountKey
         do {
             let now = Date()
             let earliest = try await historyStore.earliestDate(accountKey: accountKey)
             let start = range.startDate(now: now, earliest: earliest)
-            historyStreams = try await historyStore.streams(accountKey: accountKey)
-            historyCoverage = try await historyStore.coverage(
+            let streams = try await historyStore.streams(accountKey: accountKey)
+            let coverage = try await historyStore.coverage(
                 accountKey: accountKey,
                 since: start,
                 until: now
             )
-            historyPoints = try await historyStore.points(
+            let points = try await historyStore.points(
                 accountKey: accountKey,
                 since: start,
                 until: now,
                 maximumPointsPerStream: range.maximumChartPointsPerStream
             )
-            historyResetObservations = try await historyStore.resetObservations(
+            let resetObservations = try await historyStore.resetObservations(
                 accountKey: accountKey,
                 since: start,
                 until: now
             )
-            let rawPage = try await historyStore.rawSamples(
+            let rawPage = preserveRawPages ? nil : try await historyStore.rawSamples(
                 accountKey: accountKey,
                 since: start,
                 until: now,
                 limit: 300
             )
-            historyRawSamples = rawPage.samples
-            historyRawCursor = rawPage.nextCursor
-            historyRawHasMore = rawPage.nextCursor != nil
-            creditsHistoryCoverage = try await historyStore.creditsCoverage(
+            let creditsCoverage = try await historyStore.creditsCoverage(
                 accountKey: accountKey,
                 since: start,
                 until: now
             )
-            creditsHistoryPoints = try await historyStore.creditsPoints(
+            let creditsPoints = try await historyStore.creditsPoints(
                 accountKey: accountKey,
                 since: start,
                 until: now,
                 maximumPoints: range.maximumChartPointsPerStream
             )
-            let creditsRawPage = try await historyStore.rawCreditsSamples(
+            let creditsRawPage = preserveRawPages ? nil : try await historyStore.rawCreditsSamples(
                 accountKey: accountKey,
                 since: start,
                 until: now,
                 limit: 300
             )
-            creditsHistoryRawSamples = creditsRawPage.samples
-            creditsHistoryRawCursor = creditsRawPage.nextCursor
-            creditsHistoryRawHasMore = creditsRawPage.nextCursor != nil
-            historyDatabaseSizeBytes = await historyStore.databaseSizeBytes()
+            let databaseSize = await historyStore.databaseSizeBytes()
+            // 所有查询完成后再校验代际：快速切换范围/账号时，过期结果不写回。
+            guard generation == historyLoadGeneration else { return }
+            historyStreams = streams
+            historyCoverage = coverage
+            historyPoints = points
+            historyResetObservations = resetObservations
+            if let rawPage {
+                historyRawSamples = rawPage.samples
+                historyRawCursor = rawPage.nextCursor
+                historyRawHasMore = rawPage.nextCursor != nil
+            }
+            creditsHistoryCoverage = creditsCoverage
+            creditsHistoryPoints = creditsPoints
+            if let creditsRawPage {
+                creditsHistoryRawSamples = creditsRawPage.samples
+                creditsHistoryRawCursor = creditsRawPage.nextCursor
+                creditsHistoryRawHasMore = creditsRawPage.nextCursor != nil
+            }
+            historyDatabaseSizeBytes = databaseSize
+            loadedHistoryRange = range
+            loadedHistoryAccountKey = accountKey
             historyErrorMessage = nil
         } catch {
+            guard generation == historyLoadGeneration else { return }
             historyErrorMessage = error.localizedDescription
         }
     }
@@ -490,6 +547,7 @@ final class AppModel {
             let accountKey = currentHistoryAccountKey,
             let historyRawCursor
         else { return }
+        let generation = historyLoadGeneration
         do {
             let now = Date()
             let earliest = try await historyStore.earliestDate(accountKey: accountKey)
@@ -501,11 +559,13 @@ final class AppModel {
                 limit: 300
             )
             let existingIDs = Set(historyRawSamples.map(\.id))
+            guard generation == historyLoadGeneration else { return }
             historyRawSamples.append(contentsOf: page.samples.filter { !existingIDs.contains($0.id) })
             self.historyRawCursor = page.nextCursor
             historyRawHasMore = page.nextCursor != nil
             historyErrorMessage = nil
         } catch {
+            guard generation == historyLoadGeneration else { return }
             historyErrorMessage = error.localizedDescription
         }
     }
@@ -516,6 +576,7 @@ final class AppModel {
             let accountKey = currentHistoryAccountKey,
             let creditsHistoryRawCursor
         else { return }
+        let generation = historyLoadGeneration
         do {
             let now = Date()
             let earliest = try await historyStore.earliestDate(accountKey: accountKey)
@@ -527,17 +588,20 @@ final class AppModel {
                 limit: 300
             )
             let existingIDs = Set(creditsHistoryRawSamples.map(\.id))
+            guard generation == historyLoadGeneration else { return }
             creditsHistoryRawSamples.append(contentsOf: page.samples.filter { !existingIDs.contains($0.id) })
             self.creditsHistoryRawCursor = page.nextCursor
             creditsHistoryRawHasMore = page.nextCursor != nil
             historyErrorMessage = nil
         } catch {
+            guard generation == historyLoadGeneration else { return }
             historyErrorMessage = error.localizedDescription
         }
     }
 
     func clearCurrentAccountHistory() async {
         guard let historyStore, let accountKey = currentHistoryAccountKey else { return }
+        historyLoadGeneration += 1
         do {
             try await historyStore.clear(accountKey: accountKey)
             historyStreams = []
@@ -564,7 +628,7 @@ final class AppModel {
 
     private func recordHistory(_ value: QuotaSnapshot) {
         guard let historyStore else {
-            historyErrorMessage = "历史数据库不可用"
+            // 数据库还在后台打开中：本次跳过记录即可，下一轮刷新会补上，不报错。
             return
         }
         if let installation = value.installation {
@@ -626,20 +690,52 @@ final class AppModel {
         let accountKey = HistoryAccountKey.make(for: installation)
         guard metricSelectionAccountKey != accountKey else { return }
         metricSelectionAccountKey = accountKey
-        let selections = UserDefaults.standard.dictionary(
+        var selections = UserDefaults.standard.dictionary(
             forKey: Self.metricSelectionsDefaultsKey
-        ) as? [String: String]
-        selectedMetricID = selections?[accountKey]
+        ) as? [String: String] ?? [:]
+        let stored = selections[accountKey]
+        // 持久化的 streamID 可能因服务端桶结构变化而失效：恢复时校验，
+        // 无效就清除，避免菜单栏指标按钮全部不高亮、选择永远匹配不上。
+        let isValid: Bool
+        switch stored {
+        case nil:
+            isValid = true
+        case Self.creditsMetricID:
+            isValid = true
+        case let id?:
+            isValid = value.windows.contains { $0.streamID == id }
+        }
+        if isValid {
+            selectedMetricID = stored
+        } else {
+            selections.removeValue(forKey: accountKey)
+            UserDefaults.standard.set(selections, forKey: Self.metricSelectionsDefaultsKey)
+            selectedMetricID = nil
+        }
     }
 
-    private func applyAutomaticMetricRuleIfNeeded() {
+    /// 自动切到 Credits 只是临时措施：窗口额度恢复（>0）后自动切回，
+    /// 不把自动选择写进持久化配置。
+    private func revertAutomaticMetricSwitchIfRecovered(for value: QuotaSnapshot) {
+        guard didAutoSwitchToCredits,
+              selectedMetricID == Self.creditsMetricID else { return }
+        let preferredWindow = Self.selectWindow(from: value.windows, preference: windowPreference)
+        if (preferredWindow?.remainingPercent ?? 0) > 0 {
+            didAutoSwitchToCredits = false
+            selectedMetricID = nil
+        }
+    }
+
+    private func applyAutomaticMetricRuleIfNeeded(for value: QuotaSnapshot) {
         guard autoSwitchToCreditsWhenWindowEmpty,
               !isDisplayingCredits,
-              displayWindow?.remainingPercent == 0,
-              displaySnapshot?.credits?.isAvailable == true
+              !didAutoSwitchToCredits,
+              Self.selectWindow(from: value.windows, preference: windowPreference)?.remainingPercent == 0,
+              value.credits?.isAvailable == true
         else { return }
+        didAutoSwitchToCredits = true
         selectedMetricID = Self.creditsMetricID
-        persistMetricSelection()
+        // 故意不持久化：这是一次性自动切换，窗口恢复或用户手动选择后即失效。
     }
 
     private func persistMetricSelection() {
@@ -659,8 +755,26 @@ final class AppModel {
         registerSleepWakeObservers()
         guard !isAsleep, automaticRefreshTimer == nil else { return }
 
-        refresh()
+        // 先在后台把历史库打开（迁移可能耗时），再启动首轮刷新，避免主线程卡顿。
+        Task {
+            await bootstrapHistoryStoreIfNeeded()
+            refresh()
+        }
         scheduleAutomaticRefresh()
+    }
+
+    private func bootstrapHistoryStoreIfNeeded() async {
+        guard !didBootstrapHistoryStore else { return }
+        didBootstrapHistoryStore = true
+        // actor 的 init 是同步的、在调用方线程执行；用 detached Task 确保
+        // SQLite 打开与迁移（可能全表扫描）发生在后台线程，不堵主线程。
+        let store = await Task.detached {
+            try? QuotaHistoryStore()
+        }.value
+        historyStore = store
+        if store != nil {
+            historyDatabaseSizeBytes = await store?.databaseSizeBytes() ?? 0
+        }
     }
 
     /// 面板打开：立即刷新拿最新数据，提升打开瞬间的新鲜度。
@@ -676,6 +790,30 @@ final class AppModel {
         Task {
             installations = await provider.inspectInstallations()
             isInspectingInstallations = false
+        }
+    }
+
+    /// 设置页诊断：显式读取本地会话日志里的最近一次额度快照。
+    /// 只读、不进入定时刷新、不写入历史数据库。
+    func loadLocalSessionDiagnostic() async -> String {
+        do {
+            let snapshot = try await Task.detached {
+                try QuotaProvider().fetchFromLocalFallback()
+            }.value
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.dateFormat = "M月d日 HH:mm:ss"
+            var lines = ["本地快照时间：\(formatter.string(from: snapshot.observedAt))"]
+            for window in snapshot.windows {
+                lines.append("\(window.displayName)：剩余 \(QuotaSnapshot.format(percent: window.remainingPercent))%")
+            }
+            if let credits = snapshot.credits {
+                lines.append("Credits：\(credits.displayText)")
+            }
+            lines.append("注意：这是会话日志中的旧快照，不代表当前额度，也不会写入历史。")
+            return lines.joined(separator: "\n")
+        } catch {
+            return "未能从本地会话读取快照：\(error.localizedDescription)"
         }
     }
 
@@ -697,10 +835,11 @@ final class AppModel {
 
     private func scheduleAutomaticRefresh() {
         guard !isAsleep, automaticRefreshTimer == nil else { return }
-        beginAutomaticRefreshActivity()
 
-        // MenuBarExtra 面板关闭后，普通 RunLoop Timer 可能被 App Nap 大幅延后。
-        // DispatchSourceTimer 配合显式 activity，保证用户设定的 30 秒后台刷新语义。
+        // MenuBarExtra 面板关闭后，普通 RunLoop Timer 可能被 App Nap 大幅延后；
+        // DispatchSourceTimer 保证后台定时语义，请求期间再短暂持有 activity。
+        let interval = refreshInterval.seconds
+        nextScheduledRefreshAt = Date().addingTimeInterval(interval)
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(
             deadline: .now() + .seconds(refreshInterval.rawValue),
@@ -708,6 +847,8 @@ final class AppModel {
             leeway: .seconds(1)
         )
         timer.setEventHandler { [weak self] in
+            // 记录本周期的下一次触发时刻，供 UI 显示“下次刷新”。
+            self?.nextScheduledRefreshAt = Date().addingTimeInterval(interval)
             self?.refresh()
         }
         automaticRefreshTimer = timer
@@ -755,6 +896,7 @@ final class AppModel {
         isAsleep = true
         automaticRefreshTimer?.cancel()
         automaticRefreshTimer = nil
+        nextScheduledRefreshAt = nil
         endAutomaticRefreshActivity()
     }
 

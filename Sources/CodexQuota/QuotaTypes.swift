@@ -269,8 +269,10 @@ struct QuotaSnapshot: Equatable, Sendable {
 
 enum QuotaError: LocalizedError, Sendable {
     case noCodexBinary
+    /// 用户在设置中明确选择的安装已不可用（被卸载/移动/失去执行权限）。
+    case selectedBinaryUnavailable(String)
     case appServer(String)
-    /// 服务端没有返回任何可用窗口（旧版叫 noWeeklyWindow，但实际应该是"没有任何窗口"）。
+    /// 服务端没有返回任何可用窗口（旧版叫 noWeeklyWindow，但实际应该是“没有任何窗口”）。
     case noUsableWindow
     case noLocalSnapshot
 
@@ -278,6 +280,8 @@ enum QuotaError: LocalizedError, Sendable {
         switch self {
         case .noCodexBinary:
             return "未检测到 Codex"
+        case .selectedBinaryUnavailable(let path):
+            return "设置中选择的 Codex 已不可用（\(path)），请在设置中重新选择"
         case .appServer(let message):
             return "读取额度失败：\(message)"
         case .noUsableWindow:
