@@ -390,7 +390,7 @@ struct HistoryView: View {
             let groups = grouped(points)
             let names = streamNames
             VStack(spacing: 8) {
-                sectionHeaderLine("绿色区间为相邻两次刷新间观察到的重置或额度回升；移动指针查看数值。")
+                sectionHeaderLine("双击图例只看该窗口，单击切换显示；绿色区间为观察到的重置或额度回升。")
                 // 悬停信息在图表下方：常驻固定高度（不跳动）、在图外（不遮挡折线）。
                 chart(points: points, groups: groups, names: names)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -461,32 +461,43 @@ struct HistoryView: View {
                 HStack(spacing: 6) {
                     ForEach(orderedStreams) { stream in
                         let isVisible = visibleStreamIDs.contains(stream.id)
-                        Button {
-                            if isVisible {
-                                guard visibleStreamIDs.count > 1 else { return }
-                                visibleStreamIDs.remove(stream.id)
-                            } else {
-                                visibleStreamIDs.insert(stream.id)
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(isVisible ? streamColor(stream.id) : Color.secondary.opacity(0.4))
-                                    .frame(width: 7, height: 7)
-                                Text(stream.displayName)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(isVisible ? Color.primary : Color.secondary)
-                            .opacity(isVisible ? 1 : 0.55)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.primary.opacity(isVisible ? 0.06 : 0.02)))
-                            .overlay(
-                                Capsule().stroke(Color.primary.opacity(isVisible ? 0.14 : 0.08), lineWidth: 0.5)
-                            )
+                        let isSolo = visibleStreamIDs == [stream.id]
+                        // 经典图表图例交互：单击切换显示/隐藏；双击只看这一条
+                        //（已是唯一条目时再双击恢复全部）。
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(isVisible ? streamColor(stream.id) : Color.secondary.opacity(0.4))
+                                .frame(width: 7, height: 7)
+                            Text(stream.displayName)
+                                .font(.caption2)
+                                .lineLimit(1)
                         }
-                        .buttonStyle(.plain)
+                        .foregroundStyle(isVisible ? Color.primary : Color.secondary)
+                        .opacity(isVisible ? 1 : 0.55)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.primary.opacity(isVisible ? 0.06 : 0.02)))
+                        .overlay(
+                            Capsule().stroke(
+                                isSolo ? streamColor(stream.id).opacity(0.7) : Color.primary.opacity(isVisible ? 0.14 : 0.08),
+                                lineWidth: isSolo ? 1.2 : 0.5
+                            )
+                        )
+                        .contentShape(Capsule())
+                        .help("单击显示/隐藏；双击只看这一条（再双击恢复全部）")
+                        .gesture(
+                            TapGesture(count: 2).onEnded {
+                                visibleStreamIDs = isSolo ? Set(orderedStreams.map(\.id)) : [stream.id]
+                            }
+                            .exclusively(before: TapGesture().onEnded {
+                                if isVisible {
+                                    guard visibleStreamIDs.count > 1 else { return }
+                                    visibleStreamIDs.remove(stream.id)
+                                } else {
+                                    visibleStreamIDs.insert(stream.id)
+                                }
+                            })
+                        )
                     }
                 }
                 .padding(.horizontal, 2)
