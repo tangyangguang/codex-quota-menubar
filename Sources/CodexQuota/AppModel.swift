@@ -384,8 +384,7 @@ final class AppModel {
         return windows.first
     }
 
-    /// forceTokenRefresh：账号报告需要重新认证时，要求 app-server 先刷新令牌再读取。
-    func refresh(forceTokenRefresh: Bool = false) {
+    func refresh() {
         guard !isRefreshing else {
             // 用户刚切换账号或主动打开面板时，不应因为上一轮尚未结束而丢掉刷新。
             refreshRequestedWhileBusy = true
@@ -404,8 +403,7 @@ final class AppModel {
             }
             do {
                 let value = try await provider.fetch(
-                    preferredExecutable: requestedInstallation.isEmpty ? nil : requestedInstallation,
-                    refreshToken: forceTokenRefresh
+                    preferredExecutable: requestedInstallation.isEmpty ? nil : requestedInstallation
                 )
                 guard accountMatches() else { return }
                 snapshot = value
@@ -826,12 +824,8 @@ final class AppModel {
         }
     }
 
-    /// 一键修复认证：先尝试让 app-server 自动刷新令牌（无需用户操作）。
-    func repairAuthentication() {
-        refresh(forceTokenRefresh: true)
-    }
-
-    /// 自动刷新无效时的兜底：打开终端运行该安装的 codex login 走完整 OAuth。
+    /// 真正的鉴权失败（额度接口返回 401/认证错误）时的兜底操作：
+    /// 打开终端运行该安装的 codex login 走完整 OAuth。
     /// CLI 和 ChatGPT 桌面版内置的都是同一个 codex 二进制，均支持 login 子命令。
     func startReauthentication() {
         guard let installation = displaySnapshot?.installation else { return }

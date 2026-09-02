@@ -11,7 +11,6 @@ struct PopoverView: View {
     @State private var diagnosticMessage: String?
     @State private var isRunningDiagnostic = false
     @State private var isShowingErrorDetails = false
-    @State private var isShowingAuthHelp = false
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -89,6 +88,7 @@ struct PopoverView: View {
                         .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                 }
                 .buttonStyle(.plain)
+                .focusable(false)
             }
         }
         .padding(2)
@@ -170,6 +170,7 @@ struct PopoverView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusable(false)
         .frame(height: 18)
         .help("点击查看并复制完整错误信息")
         .popover(isPresented: $isShowingErrorDetails) {
@@ -185,12 +186,16 @@ struct PopoverView: View {
                 }
                 .frame(height: 130)
                 HStack {
-                    Text("复制后可直接粘贴反馈或排查")
+                    Text("复制后可直接粘贴反馈或排查；若为登录失效可用下方按钮重新登录")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button("关闭") {
                         isShowingErrorDetails = false
+                    }
+                    Button("在终端重新登录") {
+                        isShowingErrorDetails = false
+                        model.startReauthentication()
                     }
                     Button("复制错误信息") {
                         let pasteboard = NSPasteboard.general
@@ -265,44 +270,6 @@ struct PopoverView: View {
                             .truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
-                    if installation.requiresOpenaiAuth {
-                        Button {
-                            isShowingAuthHelp = true
-                        } label: {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.orange)
-                        }
-                        .buttonStyle(.plain)
-                        .focusable(false)
-                        .help("账号需要重新认证，点击查看处理方法")
-                        .popover(isPresented: $isShowingAuthHelp) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Label("账号需要重新认证", systemImage: "exclamationmark.triangle.fill")
-                                    .font(.headline)
-                                    .foregroundStyle(.orange)
-                                Text("Codex 服务返回该账号的登录态已过期。先试“自动修复认证”（应用会让 Codex 自行刷新授权，无需操作）；若修复后仍提示过期，再点“在终端重新登录”，按提示在浏览器完成授权。")
-                                    .font(.caption)
-                                    .textSelection(.enabled)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                HStack {
-                                    Button("知道了") {
-                                        isShowingAuthHelp = false
-                                    }
-                                    Spacer()
-                                    Button("在终端重新登录") {
-                                        model.startReauthentication()
-                                    }
-                                    Button("自动修复认证") {
-                                        isShowingAuthHelp = false
-                                        model.repairAuthentication()
-                                    }
-                                }
-                            }
-                            .padding(14)
-                            .frame(width: 340)
-                        }
-                    }
                 }
                 // 第 2 行：数据源与刷新状态；失败时可点击重试。
                 statusLine
