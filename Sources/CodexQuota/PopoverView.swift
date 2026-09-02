@@ -42,6 +42,9 @@ struct PopoverView: View {
         }
         .padding(20)
         .frame(width: 360)
+        .onReceive(NotificationCenter.default.publisher(for: .reopenHistoryWindow)) { _ in
+            showHistoryWindow()
+        }
         .confirmationDialog(
             "清空当前账号的全部额度历史？",
             isPresented: $isConfirmingHistoryClear
@@ -787,6 +790,9 @@ struct PopoverView: View {
     // MARK: - 辅助
 
     private func showHistoryWindow() {
+        // 历史窗口打开期间让应用出现在 Dock：被其他窗口覆盖时可从 Dock 切回；
+        // 窗口关闭后由 AppDelegate 切回 accessory，菜单栏项目始终保留。
+        NSApplication.shared.setActivationPolicy(.regular)
         model.requestHistory(model.isDisplayingCredits ? .credits : .windows)
         openWindow(id: "history")
         // LSUIElement 菜单栏应用不会自动激活新窗口。等 SwiftUI 建窗后主动前置，并收起菜单浮层。

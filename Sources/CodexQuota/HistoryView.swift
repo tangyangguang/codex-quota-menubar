@@ -270,6 +270,18 @@ struct HistoryView: View {
         return parts.joined(separator: "  ·  ")
     }
 
+    /// 三个页签统一的页签头行：固定高度，保证切换页签时下方主体起始位置纹丝不动。
+    @ViewBuilder
+    private func sectionHeaderLine(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(height: 26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder
     private var content: some View {
         if model.currentHistoryAccountKey == nil {
@@ -307,10 +319,13 @@ struct HistoryView: View {
             let points = visiblePoints
             let groups = grouped(points)
             let names = streamNames
-            // 悬停信息紧贴图表上方：常驻固定高度（不跳动）、在图外（不遮挡折线），
-            // 数值颜色与折线一致，视线不用离开图表即可对应。
-            hoverInfoBar(groups: groups, names: names)
-            chart(points: points, groups: groups, names: names)
+            VStack(spacing: 8) {
+                sectionHeaderLine("绿色区间为相邻两次刷新间观察到的重置或额度回升；移动指针查看数值。")
+                // 悬停信息在图表下方：常驻固定高度（不跳动）、在图外（不遮挡折线）。
+                chart(points: points, groups: groups, names: names)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                hoverInfoBar(groups: groups, names: names)
+            }
         }
     }
 
@@ -555,103 +570,104 @@ struct HistoryView: View {
     private var creditsTrendContent: some View {
         // 每帧只过滤一次数值点；选中点用二分查找，避免鼠标移动时线性扫描。
         let points = creditsNumericPoints
-        if points.isEmpty {
-            ContentUnavailableView(
-                "暂无 Credits 数值历史",
-                systemImage: "chart.xyaxis.line",
-                description: Text("只有服务端返回具体 balance 后才能绘制趋势；Available 和 Unlimited 仍会保留在原始记录中。")
-            )
-        } else {
-            let selected = selectedCreditsDate.flatMap { closestCreditsPoint(in: points, to: $0) }
-            // 悬停信息栏在图表上方：固定高度、彩色数值，与额度窗口趋势一致。
-            HStack(spacing: 14) {
-                if let point = selected, let balance = point.numericBalance {
-                    Text(Self.timestampFormatter.string(from: point.observedAt))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Text("\(QuotaSnapshot.format(percent: balance)) Credits")
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                        .foregroundStyle(.tint)
-                    Spacer(minLength: 0)
-                    Text("数值来自服务端 Credits.balance，不代表特定货币")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                } else {
-                    Text("移动指针查看该时刻 Credits balance；趋势按显示范围抽样，原始记录完整。")
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-            }
-            .font(.caption)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(height: 30)
-            .padding(.horizontal, 10)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-            )
-            // 悬停竖线和高亮点放在覆盖层：主图内容不随鼠标移动重布局。
-            Chart {
-                ForEach(points) { point in
-                    if let balance = point.numericBalance {
-                        LineMark(
-                            x: .value("时间", point.observedAt),
-                            y: .value("Credits", balance)
-                        )
-                        .interpolationMethod(.stepEnd)
-                        .foregroundStyle(.tint)
-                    }
-                }
-            }
-            .chartLegend(.hidden)
-            .chartYScale(domain: Self.creditsDomain(points.compactMap(\.numericBalance)))
-            .chartYAxis {
-                AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { value in
-                    AxisGridLine().foregroundStyle(.secondary.opacity(0.22))
-                    AxisValueLabel {
-                        if let number = value.as(Double.self) {
-                            Text(QuotaSnapshot.format(percent: number))
+        VStack(spacing: 8) {
+            sectionHeaderLine("数值来自服务端 Credits.balance，不代表特定货币；移动指针查看数值。")
+            if points.isEmpty {
+                ContentUnavailableView(
+                    "暂无 Credits 数值历史",
+                    systemImage: "chart.xyaxis.line",
+                    description: Text("只有服务端返回具体 balance 后才能绘制趋势；Available 和 Unlimited 仍会保留在原始记录中。")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                let selected = selectedCreditsDate.flatMap { closestCreditsPoint(in: points, to: $0) }
+                // 悬停竖线和高亮点放在覆盖层：主图内容不随鼠标移动重布局。
+                Chart {
+                    ForEach(points) { point in
+                        if let balance = point.numericBalance {
+                            LineMark(
+                                x: .value("时间", point.observedAt),
+                                y: .value("Credits", balance)
+                            )
+                            .interpolationMethod(.stepEnd)
+                            .foregroundStyle(.tint)
                         }
                     }
                 }
-            }
-            .chartXAxis {
-                AxisMarks(preset: .aligned, values: creditsChartXAxisDates(for: points)) { value in
-                    AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
-                    AxisValueLabel(format: range == .day
-                        ? .dateTime.hour().minute()
-                        : .dateTime.month().day().hour())
-                }
-            }
-            .chartYAxisLabel("Credits", position: .leading, alignment: .center)
-            .chartXAxisLabel("时间", position: .bottom, alignment: .center)
-            .chartXSelection(value: $selectedCreditsDate)
-            .chartOverlay { proxy in
-                GeometryReader { geometry in
-                    if let point = selected,
-                       let balance = point.numericBalance,
-                       let plot = proxy.plotFrame.map({ geometry[$0] }),
-                       let x = proxy.position(forX: point.observedAt),
-                       let y = proxy.position(forY: balance) {
-                        Rectangle()
-                            .fill(Color.secondary)
-                            .frame(width: 1, height: plot.height)
-                            .position(x: plot.minX + x, y: plot.midY)
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 9, height: 9)
-                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-                            .position(x: plot.minX + x, y: plot.minY + y)
+                .chartLegend(.hidden)
+                .chartYScale(domain: Self.creditsDomain(points.compactMap(\.numericBalance)))
+                .chartYAxis {
+                    AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.22))
+                        AxisValueLabel {
+                            if let number = value.as(Double.self) {
+                                Text(QuotaSnapshot.format(percent: number))
+                            }
+                        }
                     }
                 }
-                .allowsHitTesting(false)
+                .chartXAxis {
+                    AxisMarks(preset: .aligned, values: creditsChartXAxisDates(for: points)) { value in
+                        AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
+                        AxisValueLabel(format: range == .day
+                            ? .dateTime.hour().minute()
+                            : .dateTime.month().day().hour())
+                    }
+                }
+                .chartYAxisLabel("Credits", position: .leading, alignment: .center)
+                .chartXAxisLabel("时间", position: .bottom, alignment: .center)
+                .chartXSelection(value: $selectedCreditsDate)
+                .chartOverlay { proxy in
+                    GeometryReader { geometry in
+                        if let point = selected,
+                           let balance = point.numericBalance,
+                           let plot = proxy.plotFrame.map({ geometry[$0] }),
+                           let x = proxy.position(forX: point.observedAt),
+                           let y = proxy.position(forY: balance) {
+                            Rectangle()
+                                .fill(Color.secondary)
+                                .frame(width: 1, height: plot.height)
+                                .position(x: plot.minX + x, y: plot.midY)
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                                .position(x: plot.minX + x, y: plot.minY + y)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+                .frame(minHeight: 300)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .help("移动指针查看最接近该时刻的 Credits balance")
+                // 悬停信息在图表下方：固定高度、彩色数值，与额度窗口趋势一致。
+                HStack(spacing: 14) {
+                    if let point = selected, let balance = point.numericBalance {
+                        Text(Self.timestampFormatter.string(from: point.observedAt))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Text("\(QuotaSnapshot.format(percent: balance)) Credits")
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundStyle(.tint)
+                        Spacer(minLength: 0)
+                    } else {
+                        Text("移动指针查看该时刻 Credits balance；趋势按显示范围抽样，原始记录完整。")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .font(.caption)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(height: 30)
+                .padding(.horizontal, 10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
             }
-            .frame(minHeight: 340)
-            .help("移动指针查看最接近该时刻的 Credits balance")
         }
     }
 
@@ -678,9 +694,7 @@ struct HistoryView: View {
             )
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Text("记录保留服务端返回的 Credits 状态；差值只表示相邻观测变化，不推断为消费或充值。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                sectionHeaderLine("Credits 状态为服务端原值；差值只表示相邻观测变化，不推断为消费或充值。")
                 Table(model.creditsHistoryRawSamples) {
                     TableColumn("记录时间") { sample in
                         Text(Self.timestampFormatter.string(from: sample.observedAt)).monospacedDigit()
@@ -704,6 +718,7 @@ struct HistoryView: View {
                     .width(100)
                 }
                 .frame(minHeight: 320)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 HStack {
                     Text("已载入 \(model.creditsHistoryRawSamples.count) / \(model.creditsHistoryCoverage.sampleCount) 条")
                         .font(.caption)
@@ -732,23 +747,27 @@ struct HistoryView: View {
 
     @ViewBuilder
     private var resetContent: some View {
-        if model.historyResetObservations.isEmpty {
-            ContentUnavailableView(
-                "尚未观察到重置",
-                systemImage: "arrow.counterclockwise.circle",
-                description: Text("只有相邻原始记录出现额度回升，或重置周期发生窗口量级的切换，才会记录事件。滚动的预计重置时间不会被误判。")
+        VStack(spacing: 8) {
+            sectionHeaderLine(
+                model.historyResetObservations.isEmpty
+                    ? ""
+                    : "显示 \(filteredResetObservations.count) / \(model.historyResetObservations.count) 个重置事件"
             )
-        } else if filteredResetObservations.isEmpty {
-            ContentUnavailableView(
-                "当前筛选下没有重置事件",
-                systemImage: "line.3.horizontal.decrease.circle",
-                description: Text("点击上方胶囊选择要显示的额度窗口，至少保留一个。")
-            )
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("显示 \(filteredResetObservations.count) / \(model.historyResetObservations.count) 个事件")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if model.historyResetObservations.isEmpty {
+                ContentUnavailableView(
+                    "尚未观察到重置",
+                    systemImage: "arrow.counterclockwise.circle",
+                    description: Text("只有相邻原始记录出现额度回升，或重置周期发生窗口量级的切换，才会记录事件。滚动的预计重置时间不会被误判。")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if filteredResetObservations.isEmpty {
+                ContentUnavailableView(
+                    "当前筛选下没有重置事件",
+                    systemImage: "line.3.horizontal.decrease.circle",
+                    description: Text("点击上方胶囊选择要显示的额度窗口，至少保留一个。")
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(filteredResetObservations) { observation in
@@ -757,6 +776,7 @@ struct HistoryView: View {
                     }
                     .padding(.vertical, 2)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -806,12 +826,7 @@ struct HistoryView: View {
             emptyHistory
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                Text("每一行都是一次成功刷新中的一个额度窗口；同一记录时间出现多行是正常的。失败、休眠和应用未运行期间没有额度样本。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text("当前显示 \(filteredRawSamples.count) 条")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                sectionHeaderLine("当前显示 \(filteredRawSamples.count) 条记录")
                 Table(filteredRawSamples) {
                     TableColumn("记录时间") { sample in
                         Text(Self.timestampFormatter.string(from: sample.observedAt))
@@ -839,11 +854,17 @@ struct HistoryView: View {
                     .width(min: 130, ideal: 145)
                 }
                 .frame(minHeight: 300)
-                HStack {
-                    Text("已载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条（筛选后 \(filteredRawSamples.count) 条）")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                HStack(spacing: 10) {
+                    Text("每一行是一次成功刷新中的一个额度窗口；失败、休眠和应用未运行期间没有样本。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer()
+                    Text("已载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Spacer()
                     if model.historyRawHasMore {
                         Button {
                             isLoadingMoreRaw = true
