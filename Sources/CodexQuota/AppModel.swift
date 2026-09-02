@@ -384,7 +384,8 @@ final class AppModel {
         return windows.first
     }
 
-    func refresh() {
+    /// forceTokenRefresh：账号报告需要重新认证时，要求 app-server 先刷新令牌再读取。
+    func refresh(forceTokenRefresh: Bool = false) {
         guard !isRefreshing else {
             // 用户刚切换账号或主动打开面板时，不应因为上一轮尚未结束而丢掉刷新。
             refreshRequestedWhileBusy = true
@@ -402,7 +403,10 @@ final class AppModel {
                 self.selectedInstallationID == requestedInstallation
             }
             do {
-                let value = try await provider.fetch(preferredExecutable: requestedInstallation.isEmpty ? nil : requestedInstallation)
+                let value = try await provider.fetch(
+                    preferredExecutable: requestedInstallation.isEmpty ? nil : requestedInstallation,
+                    refreshToken: forceTokenRefresh
+                )
                 guard accountMatches() else { return }
                 snapshot = value
                 mergeInstallation(from: value)
@@ -822,29 +826,25 @@ final class AppModel {
         }
     }
 
-    /// 一键发起重新认证：ChatGPT 桌面版直接打开应用授权；
-    /// CLI 版本打开终端并自动运行 codex login（OAuth 需要浏览器交互，终端环境最完整）。
+    /// 一键修复认证：先尝试让 app-server 自动刷新令牌（无需用户操作）。
+    func repairAuthentication() {
+        refresh(forceTokenRefresh: true)
+    }
+
+    /// 自动刷新无效时的兜底：打开终端运行该安装的 codex login 走完整 OAuth。
+    /// CLI 和 ChatGPT 桌面版内置的都是同一个 codex 二进制，均支持 login 子命令。
     func startReauthentication() {
         guard let installation = displaySnapshot?.installation else { return }
-        if installation.path.contains("ChatGPT.app") {
-            // path 形如 …/ChatGPT.app/Contents/Resources/codex，上溯三级到 .app。
-            let appURL = URL(fileURLWithPath: installation.path)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-            NSWorkspace.shared.open(appURL)
-        } else {
-            let script = """
-            tell application "Terminal"
-              activate
-              do script "\\\"\(installation.path)\\\" login"
-            end tell
-            """
-            let task = Process()
-            task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            task.arguments = ["-e", script]
-            try? task.run()
-        }
+        let script = """
+        tell application "Terminal"
+          activate
+          do script "\\\"\(installation.path)\\\" login"
+        end tell
+        """
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = ["-e", script]
+        try? task.run()
     }
 
     /// 设置页诊断：显式读取本地会话日志里的最近一次额度快照。

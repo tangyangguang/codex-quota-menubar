@@ -277,14 +277,11 @@ struct PopoverView: View {
                         .focusable(false)
                         .help("账号需要重新认证，点击查看处理方法")
                         .popover(isPresented: $isShowingAuthHelp) {
-                            let isChatGPTApp = model.displaySnapshot?.installation?.path.contains("ChatGPT.app") == true
                             VStack(alignment: .leading, spacing: 10) {
                                 Label("账号需要重新认证", systemImage: "exclamationmark.triangle.fill")
                                     .font(.headline)
                                     .foregroundStyle(.orange)
-                                Text(isChatGPTApp
-                                     ? "Codex 服务返回该账号的登录态已失效，额度可能无法刷新。点击下方按钮打开 ChatGPT 应用完成授权，然后回到这里点“重新刷新”。"
-                                     : "Codex 服务返回该账号的登录态已失效，额度可能无法刷新。点击下方按钮会打开终端并自动运行 codex login，按提示在浏览器完成授权，然后回到这里点“重新刷新”。")
+                                Text("Codex 服务返回该账号的登录态已过期。先试“自动修复认证”（应用会让 Codex 自行刷新授权，无需操作）；若修复后仍提示过期，再点“在终端重新登录”，按提示在浏览器完成授权。")
                                     .font(.caption)
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -293,12 +290,12 @@ struct PopoverView: View {
                                         isShowingAuthHelp = false
                                     }
                                     Spacer()
-                                    Button("重新刷新") {
-                                        isShowingAuthHelp = false
-                                        model.refresh()
-                                    }
-                                    Button(isChatGPTApp ? "打开 ChatGPT" : "在终端中登录") {
+                                    Button("在终端重新登录") {
                                         model.startReauthentication()
+                                    }
+                                    Button("自动修复认证") {
+                                        isShowingAuthHelp = false
+                                        model.repairAuthentication()
                                     }
                                 }
                             }

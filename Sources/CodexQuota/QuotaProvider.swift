@@ -6,17 +6,22 @@ struct QuotaProvider: Sendable {
     static let lockedInstallationDefaultsKey = "lockedSuccessfulInstallation"
 
     /// `preferredExecutable` 非空时只读取用户明确选择的安装，绝不静默切换到另一个账号。
-    func fetch(preferredExecutable: String? = nil) async throws -> QuotaSnapshot {
+    /// `refreshToken` 为 true 时要求 app-server 先用 refresh token 刷新登录态
+    /// （账号报告 requiresOpenaiAuth 时的一键修复）；定时刷新保持 false 避免刷新风暴。
+    func fetch(preferredExecutable: String? = nil, refreshToken: Bool = false) async throws -> QuotaSnapshot {
         if let preferredExecutable {
             guard FileManager.default.isExecutableFile(atPath: preferredExecutable) else {
                 throw QuotaError.selectedBinaryUnavailable(preferredExecutable)
             }
-            return try await runAppServer(installation: Self.installation(for: preferredExecutable))
+            return try await runAppServer(
+                installation: Self.installation(for: preferredExecutable),
+                refreshToken: refreshToken
+            )
         }
 
         // 不再静默回退到 sessionLog：30 秒定时器里悄悄把 3% 替换成几小时前的 26%，
         // 用户在菜单栏完全感受不到变化。宁可让面板显示错误，也不要用陈旧数据误导。
-        return try await fetchFromAppServer()
+        return try await fetchFromAppServer(refreshToken: refreshToken)
     }
 
     /// 引导路径：app-server 不可用时，回退到本地会话最后一次写入的 rate_limits。
@@ -54,7 +59,7 @@ struct QuotaProvider: Sendable {
         }
     }
 
-    private func fetchFromAppServer() async throws -> QuotaSnapshot {
+    private func fetchFromAppServer(refreshToken: Bool = false) async throws -> QuotaSnapshot {
         let candidates = Self.availableInstallations()
         guard !candidates.isEmpty else {
             throw QuotaError.noCodexBinary
@@ -77,7 +82,10 @@ struct QuotaProvider: Sendable {
         var firstError: Error?
         for installation in ordered {
             do {
-                let snapshot = try await runAppServer(installation: installation)
+                let snapshot = try await runAppServer(
+                    installation: installation,
+                    refreshToken: refreshToken
+                )
                 UserDefaults.standard.set(
                     installation.path,
                     forKey: Self.lockedInstallationDefaultsKey
@@ -129,9 +137,16 @@ struct QuotaProvider: Sendable {
         )
     }
 
-    private func runAppServer(installation: CodexInstallation) async throws -> QuotaSnapshot {
+    private func runAppServer(
+        installation: CodexInstallation,
+        refreshToken: Bool = false
+    ) async throws -> QuotaSnapshot {
         try await withCheckedThrowingContinuation { continuation in
-            let operation = AppServerOperation(installation: installation, continuation: continuation)
+            let operation = AppServerOperation(
+                installation: installation,
+                refreshToken: refreshToken,
+                continuation: continuation
+            )
             operation.start()
         }
     }
@@ -192,6 +207,7 @@ struct QuotaProvider: Sendable {
 
 private final class AppServerOperation: @unchecked Sendable {
     private let installation: CodexInstallation
+    private let refreshToken: Bool
     private let continuation: CheckedContinuation<QuotaSnapshot, Error>
     private let lock = NSLock()
     private var finished = false
@@ -206,8 +222,13 @@ private final class AppServerOperation: @unchecked Sendable {
     // itself until a response, process exit, or timeout completes it.
     private var keepAlive: AppServerOperation?
 
-    init(installation: CodexInstallation, continuation: CheckedContinuation<QuotaSnapshot, Error>) {
+    init(
+        installation: CodexInstallation,
+        refreshToken: Bool,
+        continuation: CheckedContinuation<QuotaSnapshot, Error>
+    ) {
         self.installation = installation
+        self.refreshToken = refreshToken
         self.continuation = continuation
     }
 
@@ -248,7 +269,7 @@ private final class AppServerOperation: @unchecked Sendable {
             let requests = [
                 #"{"method":"initialize","id":1,"params":{"clientInfo":{"name":"codex_quota_menubar","title":"Codex 额度","version":"1.0.0"}}}"#,
                 #"{"method":"initialized"}"#,
-                #"{"method":"account/read","id":2,"params":{"refreshToken":false}}"#,
+                #"{"method":"account/read","id":2,"params":{"refreshToken":\#(refreshToken)}}"#,
                 #"{"method":"account/rateLimits/read","id":3,"params":{}}"#
             ].joined(separator: "\n") + "\n"
             try input.fileHandleForWriting.write(contentsOf: Data(requests.utf8))
