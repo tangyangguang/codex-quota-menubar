@@ -317,10 +317,54 @@ struct HistoryView: View {
             let points = visiblePoints
             let groups = grouped(points)
             let names = streamNames
+            // 悬停信息在图表上方：常驻固定高度（不跳动）、在图外（不遮挡折线），
+            // 数值颜色与折线一致，视线不用离开图表即可对应。
+            hoverInfoBar(groups: groups, names: names)
             chart(points: points, groups: groups, names: names)
             streamLegend
-            selectionSummary(groups: groups, names: names)
         }
+    }
+
+    /// 图表上方的悬停信息栏：未悬停显示提示；悬停显示时间与各窗口剩余额度，
+    /// 圆点和数值使用对应折线的颜色。
+    private func hoverInfoBar(groups: [String: [HistoryPoint]], names: [String: String]) -> some View {
+        let highlights = selectedPoints(in: groups, names: names)
+        return HStack(spacing: 14) {
+            if highlights.isEmpty {
+                Text("移动指针查看该时刻各窗口剩余额度；绿色区间为观察到的重置或额度回升。")
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            } else {
+                Text(selectedDate ?? .now, format: .dateTime.month().day().hour().minute().second())
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                ForEach(highlights) { point in
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(streamColor(point.streamID))
+                            .frame(width: 7, height: 7)
+                        Text(names[point.streamID] ?? point.streamID)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text("\(QuotaSnapshot.format(percent: point.remainingPercent))%")
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundStyle(streamColor(point.streamID))
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(height: 30)
+        .padding(.horizontal, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
     }
 
     /// 折线调色板：与 chartForegroundStyleScale 使用同一套颜色，
@@ -474,37 +518,7 @@ struct HistoryView: View {
         }
     }
 
-    /// 悬停说明栏：固定高度、背景常驻，鼠标进出只替换文字内容，
-    /// 不再因“提示/数值”两种内容高度不同而把图表顶得上下跳动。
-    /// 选中数值不在图表内浮动显示（会遮挡折线），统一在这一栏展示。
-    private func selectionSummary(
-        groups: [String: [HistoryPoint]],
-        names: [String: String]
-    ) -> some View {
-        let highlights = selectedPoints(in: groups, names: names)
-        return HStack(spacing: 12) {
-            if highlights.isEmpty {
-                Text("小圆点是原始刷新记录；移动指针查看数值，绿色区间为观察到的重置或额度回升。")
-                    .foregroundStyle(.secondary)
-            } else {
-                Text(selectedDate ?? .now, format: .dateTime.month().day().hour().minute().second())
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                ForEach(highlights) { point in
-                    Text("\(names[point.streamID] ?? point.streamID) \(QuotaSnapshot.format(percent: point.remainingPercent))%")
-                        .fontWeight(.medium)
-                        .monospacedDigit()
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.caption)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .frame(height: 30)
-        .padding(.horizontal, 10)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-    }
+
 
     private var creditsNumericPoints: [CreditsHistoryPoint] {
         model.creditsHistoryPoints.filter { $0.numericBalance != nil }
@@ -531,6 +545,37 @@ struct HistoryView: View {
             )
         } else {
             let selected = selectedCreditsDate.flatMap { closestCreditsPoint(in: points, to: $0) }
+            // 悬停信息栏在图表上方：固定高度、彩色数值，与额度窗口趋势一致。
+            HStack(spacing: 14) {
+                if let point = selected, let balance = point.numericBalance {
+                    Text(Self.timestampFormatter.string(from: point.observedAt))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Text("\(QuotaSnapshot.format(percent: balance)) Credits")
+                        .fontWeight(.semibold)
+                        .monospacedDigit()
+                        .foregroundStyle(.tint)
+                    Spacer(minLength: 0)
+                    Text("数值来自服务端 Credits.balance，不代表特定货币")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                } else {
+                    Text("移动指针查看该时刻 Credits balance；趋势按显示范围抽样，原始记录完整。")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+            }
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(height: 30)
+            .padding(.horizontal, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+            )
             Chart {
                 ForEach(points) { point in
                     if let balance = point.numericBalance {
@@ -578,32 +623,6 @@ struct HistoryView: View {
             .chartXSelection(value: $selectedCreditsDate)
             .frame(minHeight: 340)
             .help("移动指针查看最接近该时刻的 Credits balance")
-            // 与额度窗口趋势一致：说明栏固定高度，悬停只换文字，不跳动、不遮挡折线。
-            HStack(spacing: 12) {
-                if let point = selected, let balance = point.numericBalance {
-                    Text(Self.timestampFormatter.string(from: point.observedAt))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Text("\(QuotaSnapshot.format(percent: balance)) Credits")
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                    Spacer(minLength: 0)
-                    Text("数值来自服务端 Credits.balance，不代表特定货币")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                } else {
-                    Text("移动指针查看具体数值；趋势会按显示范围抽样，原始记录保持完整。")
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-            }
-            .font(.caption)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .frame(height: 30)
-            .padding(.horizontal, 10)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
         }
     }
 
