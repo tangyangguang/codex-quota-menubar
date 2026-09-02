@@ -75,6 +75,6 @@ struct CodexQuotaApp: App {
         Window("额度历史", id: "history") {
             HistoryView(model: model)
         }
-        .defaultSize(width: 900, height: 600)
+        .defaultSize(width: 980, height: 720)
     }
 }

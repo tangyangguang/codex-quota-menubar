@@ -168,7 +168,9 @@ struct HistoryView: View {
             statusBar
         }
         .padding(18)
-        .frame(minWidth: 820, minHeight: 520)
+        // 最小高度需容纳固定头（工具栏/页签/筛选行）+ 图表与悬停栏 + 底部状态栏，
+        // 否则内容被挤压显得上下很紧；默认尺寸在 Scene 上用 980×720。
+        .frame(minWidth: 880, minHeight: 600)
         .task(id: LoadRequest(
             range: range.rawValue,
             revision: model.historyRevision,
