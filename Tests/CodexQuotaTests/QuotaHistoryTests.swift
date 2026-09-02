@@ -147,40 +147,31 @@ private func historySnapshot(
     #expect(observations[0].reason == .both)
 }
 
-@Test func reopeningStoreDoesNotRerunMigrationBackfill() async throws {
+/// 回填是 INSERT OR IGNORE，幂等，无法从结果行数判断“是否重跑”；
+/// 可观测的门控事实是：迁移完成后 user_version 被写为 3，
+/// 而旧版本库（user_version=1）升级时回填确实执行一次。
+@Test func migrationSetsUserVersionThree() async throws {
     let url = try temporaryHistoryURL()
+    let store = try QuotaHistoryStore(databaseURL: url)
     let start = Date(timeIntervalSince1970: 1_800_000_000)
-    let key: String
-    do {
-        let store = try QuotaHistoryStore(databaseURL: url)
-        let first = historySnapshot(
-            observedAt: start,
-            remaining: 10,
-            resetsAt: start.addingTimeInterval(300)
-        )
-        let second = historySnapshot(
-            observedAt: start.addingTimeInterval(30),
-            remaining: 100,
-            resetsAt: start.addingTimeInterval(300 * 60 + 300)
-        )
-        try await store.record(snapshot: first)
-        try await store.record(snapshot: second)
-        key = HistoryAccountKey.make(for: try #require(first.installation))
-        let firstPass = try await store.resetObservations(
-            accountKey: key,
-            since: Date(timeIntervalSince1970: 0),
-            until: Date(timeIntervalSince1970: 1_900_000_000)
-        )
-        #expect(firstPass.count == 1)
-    }
-    // 重新打开同一数据库：user_version 门控应跳过重回填，结果不变且不重复。
-    let reopened = try QuotaHistoryStore(databaseURL: url)
-    let secondPass = try await reopened.resetObservations(
-        accountKey: key,
-        since: Date(timeIntervalSince1970: 0),
-        until: Date(timeIntervalSince1970: 1_900_000_000)
-    )
-    #expect(secondPass.count == 1)
+    try await store.record(snapshot: historySnapshot(
+        observedAt: start,
+        remaining: 10,
+        resetsAt: start.addingTimeInterval(300)
+    ))
+    // 重新打开同一数据库不应报错（门控路径被执行）。
+    _ = try QuotaHistoryStore(databaseURL: url)
+
+    var database: OpaquePointer?
+    #expect(sqlite3_open(url.path, &database) == SQLITE_OK)
+    let opened = try #require(database)
+    defer { sqlite3_close(opened) }
+    var statement: OpaquePointer?
+    #expect(sqlite3_prepare_v2(opened, "PRAGMA user_version", -1, &statement, nil) == SQLITE_OK)
+    let prepared = try #require(statement)
+    defer { sqlite3_finalize(prepared) }
+    #expect(sqlite3_step(prepared) == SQLITE_ROW)
+    #expect(sqlite3_column_int64(prepared, 0) == 3)
 }
 
 @Test func historyRecordsEverySuccessfulRefresh() async throws {

@@ -386,15 +386,21 @@ final class AppModel {
         // 带来的持续能耗；定时器本身用 DispatchSource，休眠由睡眠通知处理。
         beginAutomaticRefreshActivity()
         Task {
+            // 请求在途时用户可能切换账号：记录发起时的选择，结果写回前校验，
+            // 避免旧账号快照短暂覆盖新账号界面（busy 补发的新轮次会接管）。
+            let requestedInstallation = selectedInstallationID
+            let accountMatches: () -> Bool = {
+                self.selectedInstallationID == requestedInstallation
+            }
             do {
-                let preferred = selectedInstallationID.isEmpty ? nil : selectedInstallationID
-                let value = try await provider.fetch(preferredExecutable: preferred)
+                let value = try await provider.fetch(preferredExecutable: requestedInstallation.isEmpty ? nil : requestedInstallation)
+                guard accountMatches() else { return }
                 snapshot = value
                 mergeInstallation(from: value)
                 restoreMetricSelectionIfNeeded(for: value)
                 revertAutomaticMetricSwitchIfRecovered(for: value)
                 applyAutomaticMetricRuleIfNeeded(for: value)
-                // 只有 app-server 实时数据才记为"可信"，用于失败时回退显示。
+                // 只有 app-server 实时数据才记为“可信”，用于失败时回退显示。
                 // sessionLog 路径不污染 lastReliableSnapshot。
                 if value.source == .appServer {
                     lastReliableSnapshot = value
@@ -404,6 +410,7 @@ final class AppModel {
                 // sessionLog 已不再走这条路径，保留判断仅作防御。
                 errorMessage = value.isStale ? "本地记录已陈旧" : nil
             } catch {
+                guard accountMatches() else { return }
                 errorMessage = error.localizedDescription
             }
             isRefreshing = false
@@ -547,7 +554,6 @@ final class AppModel {
             let accountKey = currentHistoryAccountKey,
             let historyRawCursor
         else { return }
-        let generation = historyLoadGeneration
         do {
             let now = Date()
             let earliest = try await historyStore.earliestDate(accountKey: accountKey)
@@ -558,14 +564,18 @@ final class AppModel {
                 before: historyRawCursor,
                 limit: 300
             )
+            // 只按“分页归属”校验：切范围/切账号会使本页失效；而同范围同账号的
+            // 自动刷新（preserve 模式）不应作废用户正在翻的页。
+            guard loadedHistoryRange == range,
+                  loadedHistoryAccountKey == accountKey else { return }
             let existingIDs = Set(historyRawSamples.map(\.id))
-            guard generation == historyLoadGeneration else { return }
             historyRawSamples.append(contentsOf: page.samples.filter { !existingIDs.contains($0.id) })
             self.historyRawCursor = page.nextCursor
             historyRawHasMore = page.nextCursor != nil
             historyErrorMessage = nil
         } catch {
-            guard generation == historyLoadGeneration else { return }
+            guard loadedHistoryRange == range,
+                  loadedHistoryAccountKey == accountKey else { return }
             historyErrorMessage = error.localizedDescription
         }
     }
@@ -576,7 +586,6 @@ final class AppModel {
             let accountKey = currentHistoryAccountKey,
             let creditsHistoryRawCursor
         else { return }
-        let generation = historyLoadGeneration
         do {
             let now = Date()
             let earliest = try await historyStore.earliestDate(accountKey: accountKey)
@@ -587,14 +596,16 @@ final class AppModel {
                 before: creditsHistoryRawCursor,
                 limit: 300
             )
+            guard loadedHistoryRange == range,
+                  loadedHistoryAccountKey == accountKey else { return }
             let existingIDs = Set(creditsHistoryRawSamples.map(\.id))
-            guard generation == historyLoadGeneration else { return }
             creditsHistoryRawSamples.append(contentsOf: page.samples.filter { !existingIDs.contains($0.id) })
             self.creditsHistoryRawCursor = page.nextCursor
             creditsHistoryRawHasMore = page.nextCursor != nil
             historyErrorMessage = nil
         } catch {
-            guard generation == historyLoadGeneration else { return }
+            guard loadedHistoryRange == range,
+                  loadedHistoryAccountKey == accountKey else { return }
             historyErrorMessage = error.localizedDescription
         }
     }
@@ -602,6 +613,8 @@ final class AppModel {
     func clearCurrentAccountHistory() async {
         guard let historyStore, let accountKey = currentHistoryAccountKey else { return }
         historyLoadGeneration += 1
+        loadedHistoryRange = nil
+        loadedHistoryAccountKey = nil
         do {
             try await historyStore.clear(accountKey: accountKey)
             historyStreams = []
@@ -772,8 +785,12 @@ final class AppModel {
             try? QuotaHistoryStore()
         }.value
         historyStore = store
-        if store != nil {
-            historyDatabaseSizeBytes = await store?.databaseSizeBytes() ?? 0
+        if let store {
+            historyDatabaseSizeBytes = await store.databaseSizeBytes()
+            historyErrorMessage = nil
+        } else {
+            // 打开失败（磁盘/权限/数据库损坏）必须可见，不能让历史功能静默不可用。
+            historyErrorMessage = "历史数据库不可用"
         }
     }
 
