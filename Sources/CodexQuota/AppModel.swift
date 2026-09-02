@@ -822,6 +822,31 @@ final class AppModel {
         }
     }
 
+    /// 一键发起重新认证：ChatGPT 桌面版直接打开应用授权；
+    /// CLI 版本打开终端并自动运行 codex login（OAuth 需要浏览器交互，终端环境最完整）。
+    func startReauthentication() {
+        guard let installation = displaySnapshot?.installation else { return }
+        if installation.path.contains("ChatGPT.app") {
+            // path 形如 …/ChatGPT.app/Contents/Resources/codex，上溯三级到 .app。
+            let appURL = URL(fileURLWithPath: installation.path)
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            NSWorkspace.shared.open(appURL)
+        } else {
+            let script = """
+            tell application "Terminal"
+              activate
+              do script "\\\"\(installation.path)\\\" login"
+            end tell
+            """
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            task.arguments = ["-e", script]
+            try? task.run()
+        }
+    }
+
     /// 设置页诊断：显式读取本地会话日志里的最近一次额度快照。
     /// 只读、不进入定时刷新、不写入历史数据库。
     func loadLocalSessionDiagnostic() async -> String {
