@@ -59,15 +59,20 @@ struct CodexQuotaApp: App {
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                     .frame(width: 48, alignment: .trailing)
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption2)
-                    .frame(width: 9)
-                    .opacity(model.hasDataWarning ? 1 : 0)
-                    .accessibilityHidden(!model.hasDataWarning)
+                // 仅在刷新失败/数据陈旧时出现，不常驻占位；悬停有说明。
+                if model.hasDataWarning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .frame(width: 11)
+                }
             }
             .onAppear {
                 model.startAutomaticRefresh()
             }
+            .help(model.hasDataWarning
+                  ? "额度刷新异常或数据不是最新（\(model.errorMessage ?? "点击查看")）"
+                  : "Codex 额度")
             .accessibilityLabel("Codex 额度 \(model.menuBarAccessibilityText)")
         }
         .menuBarExtraStyle(.window)

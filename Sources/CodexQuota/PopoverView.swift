@@ -32,6 +32,20 @@ struct PopoverView: View {
         return formatter
     }()
 
+    /// 浮层趋势图的范围切换（24 小时 / 7 天），分段控件足够小，不影响布局。
+    private var compactRangePicker: some View {
+        Picker("", selection: Binding(
+            get: { model.compactTrendDays },
+            set: { model.setCompactTrendDays($0) }
+        )) {
+            Text("24 小时").tag(1)
+            Text("7 天").tag(7)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 112)
+    }
+
     var body: some View {
         Group {
             if isShowingSettings {
@@ -122,7 +136,9 @@ struct PopoverView: View {
             }
             .buttonStyle(.plain)
             .focusable(false)
-            .foregroundStyle(model.hideAccountEmail ? Color.orange : Color.secondary)
+            // 掩码只是视图开关，不是警告：任何状态都用次要色，避免抢走视觉焦点。
+            .foregroundStyle(.secondary)
+            .opacity(model.hideAccountEmail ? 1 : 0.55)
             .help(model.hideAccountEmail ? "账号邮箱已隐藏，点击显示" : "隐藏账号邮箱")
             Button {
                 model.settingsDidAppear()
@@ -471,10 +487,11 @@ struct PopoverView: View {
     private var quotaTrendSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("24 小时趋势")
+                Text("趋势")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .tracking(0.5)
+                compactRangePicker
                 if let point = compactSelectedPoint {
                     Text("\(Self.timeFormatter.string(from: point.observedAt)) · \(QuotaSnapshot.format(percent: point.remainingPercent))%")
                         .font(.caption.monospacedDigit().weight(.medium))
@@ -521,7 +538,9 @@ struct PopoverView: View {
                 .chartXAxis {
                     AxisMarks(preset: .aligned, values: compactXAxisDates) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                        AxisValueLabel(format: .dateTime.hour().minute())
+                        AxisValueLabel(format: model.compactTrendDays == 1
+                            ? .dateTime.hour().minute()
+                            : .dateTime.month().day().hour())
                     }
                 }
                 .chartXSelection(value: $compactSelectedDate)
@@ -545,10 +564,11 @@ struct PopoverView: View {
         let numericPoints = model.recentCreditsPoints.filter { $0.numericBalance != nil }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("24 小时趋势 · Credits")
+                Text("Credits 趋势")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .tracking(0.5)
+                compactRangePicker
                 if let point = compactSelectedCreditPoint, let balance = point.numericBalance {
                     Text("\(Self.timeFormatter.string(from: point.observedAt)) · \(QuotaSnapshot.format(percent: balance))")
                         .font(.caption.monospacedDigit().weight(.medium))
@@ -599,7 +619,9 @@ struct PopoverView: View {
                 .chartXAxis {
                     AxisMarks(preset: .aligned, values: compactXAxisDates) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                        AxisValueLabel(format: .dateTime.hour().minute())
+                        AxisValueLabel(format: model.compactTrendDays == 1
+                            ? .dateTime.hour().minute()
+                            : .dateTime.month().day().hour())
                     }
                 }
                 .chartXSelection(value: $compactSelectedDate)

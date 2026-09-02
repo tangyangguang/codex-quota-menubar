@@ -99,6 +99,8 @@ final class AppModel {
     private(set) var recentCreditsPoints: [CreditsHistoryPoint] = []
     /// nil 表示继续按窗口偏好自动选择；`credits` 或 streamID 表示用户明确选择的菜单栏指标。
     private(set) var selectedMetricID: String?
+    /// 浮层紧凑趋势的时间范围：1 = 24 小时，7 = 7 天。
+    private(set) var compactTrendDays = 1
     private(set) var historyDatabaseSizeBytes: Int64 = 0
     private(set) var historyErrorMessage: String?
     private(set) var isLoadingHistory = false
@@ -193,7 +195,14 @@ final class AppModel {
         }
     }
 
-    /// 用户选择的"显示哪个窗口"偏好。
+    /// 切换浮层趋势图的时间范围（24 小时 / 7 天）并立即重新加载。
+    func setCompactTrendDays(_ days: Int) {
+        guard days == 1 || days == 7, compactTrendDays != days else { return }
+        compactTrendDays = days
+        reloadRecentHistory()
+    }
+
+    /// 用户选择的“显示哪个窗口”偏好。
     var windowPreference: WindowPreference {
         didSet {
             guard oldValue != windowPreference else { return }
@@ -674,18 +683,21 @@ final class AppModel {
             return
         }
         do {
+            let since = Date().addingTimeInterval(-Double(compactTrendDays) * 24 * 60 * 60)
+            // 24 小时约刷新 2880 次，7 天约 2 万次；趋势图只需反映走势，按范围给足预算。
+            let maximumPoints = compactTrendDays == 1 ? 180 : 420
             if isDisplayingCredits {
                 recentCreditsPoints = try await historyStore.creditsPoints(
                     accountKey: accountKey,
-                    since: Date().addingTimeInterval(-24 * 60 * 60),
-                    maximumPoints: 180
+                    since: since,
+                    maximumPoints: maximumPoints
                 )
                 recentHistoryPoints = []
             } else if let streamID = displayWindow?.streamID {
                 let values = try await historyStore.points(
                     accountKey: accountKey,
-                    since: Date().addingTimeInterval(-24 * 60 * 60),
-                    maximumPointsPerStream: 180
+                    since: since,
+                    maximumPointsPerStream: maximumPoints
                 )
                 recentHistoryPoints = values.filter { $0.streamID == streamID }
                 recentCreditsPoints = []
