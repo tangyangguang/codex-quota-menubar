@@ -155,6 +155,11 @@ struct HistoryView: View {
             toolbar
             coverageBar
             Divider()
+            // 筛选胶囊行固定在内容区上方：趋势/重置事件/原始记录三个页签
+            // 共用同一行、同一位置，切换页签时不再上下跳动。
+            if dataKind == .windows {
+                streamLegend(showsFocusToggle: section == .trend)
+            }
             content
             if let error = model.historyErrorMessage {
                 Label(error, systemImage: "exclamationmark.triangle")
@@ -302,11 +307,10 @@ struct HistoryView: View {
             let points = visiblePoints
             let groups = grouped(points)
             let names = streamNames
-            // 悬停信息在图表上方：常驻固定高度（不跳动）、在图外（不遮挡折线），
+            // 悬停信息紧贴图表上方：常驻固定高度（不跳动）、在图外（不遮挡折线），
             // 数值颜色与折线一致，视线不用离开图表即可对应。
             hoverInfoBar(groups: groups, names: names)
             chart(points: points, groups: groups, names: names)
-            streamLegend(showsFocusToggle: true)
         }
     }
 
@@ -734,28 +738,24 @@ struct HistoryView: View {
                 systemImage: "arrow.counterclockwise.circle",
                 description: Text("只有相邻原始记录出现额度回升，或重置周期发生窗口量级的切换，才会记录事件。滚动的预计重置时间不会被误判。")
             )
+        } else if filteredResetObservations.isEmpty {
+            ContentUnavailableView(
+                "当前筛选下没有重置事件",
+                systemImage: "line.3.horizontal.decrease.circle",
+                description: Text("点击上方胶囊选择要显示的额度窗口，至少保留一个。")
+            )
         } else {
-            VStack(alignment: .leading, spacing: 10) {
-                // 与趋势图相同的多选胶囊：点击即可只看某几个窗口的重置事件。
-                streamLegend()
-                if filteredResetObservations.isEmpty {
-                    ContentUnavailableView(
-                        "当前筛选下没有重置事件",
-                        systemImage: "line.3.horizontal.decrease.circle",
-                        description: Text("点击上方胶囊选择要显示的额度窗口，至少保留一个。")
-                    )
-                } else {
-                    Text("显示 \(filteredResetObservations.count) / \(model.historyResetObservations.count) 个事件")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(filteredResetObservations) { observation in
-                                resetCard(observation)
-                            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("显示 \(filteredResetObservations.count) / \(model.historyResetObservations.count) 个事件")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(filteredResetObservations) { observation in
+                            resetCard(observation)
                         }
-                        .padding(.vertical, 2)
                     }
+                    .padding(.vertical, 2)
                 }
             }
         }
@@ -809,8 +809,6 @@ struct HistoryView: View {
                 Text("每一行都是一次成功刷新中的一个额度窗口；同一记录时间出现多行是正常的。失败、休眠和应用未运行期间没有额度样本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                // 与趋势图相同的多选胶囊：点击即可只看某几个窗口的原始记录。
-                streamLegend()
                 Text("当前显示 \(filteredRawSamples.count) 条")
                     .font(.caption)
                     .foregroundStyle(.secondary)
