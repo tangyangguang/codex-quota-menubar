@@ -99,6 +99,18 @@ enum RateWindowKind: String, Sendable, Equatable, Hashable, CaseIterable, Codabl
     case weekly  // 6 – 8 天
     case monthly // 28 – 32 天
     case other   // 兜底：未知周期
+
+    /// 界面展示顺序：周窗口是 Codex 的主额度窗口（与菜单栏自动选择逻辑一致），
+    /// 排最前；其次月窗口、短窗口，未知周期兜底。
+    /// 注意：存储顺序仍按窗口时长降序，这里只控制 UI 排列。
+    var displayOrder: Int {
+        switch self {
+        case .weekly: return 0
+        case .monthly: return 1
+        case .short: return 2
+        case .other: return 3
+        }
+    }
 }
 
 enum RateWindowRole: String, Sendable, Equatable, Codable {
@@ -232,6 +244,23 @@ struct QuotaSnapshot: Equatable, Sendable {
 
     /// 默认显示的窗口：按长度降序的第一个。`displayWindow` 会进一步按用户偏好过滤。
     var primaryWindow: RateWindow? { windows.first }
+
+    /// UI 展示顺序：周窗口（主额度）→ 月窗口 → 短窗口 → 其他；
+    /// 同级按窗口时长降序，再按 limitID / role 保证顺序稳定。
+    var displayOrderedWindows: [RateWindow] {
+        windows.sorted { lhs, rhs in
+            if lhs.kind != rhs.kind {
+                return lhs.kind.displayOrder < rhs.kind.displayOrder
+            }
+            if lhs.windowMinutes != rhs.windowMinutes {
+                return lhs.windowMinutes > rhs.windowMinutes
+            }
+            if lhs.limitID != rhs.limitID {
+                return (lhs.limitID ?? "") < (rhs.limitID ?? "")
+            }
+            return lhs.role.rawValue < rhs.role.rawValue
+        }
+    }
 
     var isStale: Bool {
         switch source {

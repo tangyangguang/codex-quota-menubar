@@ -154,10 +154,10 @@ struct PopoverView: View {
                     .foregroundStyle(.tertiary)
                     .tracking(0.5)
                 HStack(spacing: 6) {
-                    ForEach(snapshot.windows, id: \.streamID) { window in
+                    ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
                         metricButton(
                             id: window.streamID,
-                            title: Self.metricSelectionTitle(window, among: snapshot.windows),
+                            title: Self.metricSelectionTitle(window, among: snapshot.displayOrderedWindows),
                             value: "\(QuotaSnapshot.format(percent: window.remainingPercent))%",
                             help: window.displayName
                         )
@@ -303,7 +303,7 @@ struct PopoverView: View {
         if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 sectionHeader("额度概览")
-                ForEach(snapshot.windows, id: \.streamID) { window in
+                ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(Self.windowDisplayName(window))
                             .foregroundStyle(.secondary)

@@ -44,8 +44,69 @@ struct HistoryView: View {
         return formatter
     }()
 
+    /// 历史流按展示顺序排列：周窗口（主额度）→ 月 → 短周期 → 其他。
+    private var orderedStreams: [HistoryStream] {
+        model.historyStreams.sorted { lhs, rhs in
+            if lhs.kind != rhs.kind {
+                return lhs.kind.displayOrder < rhs.kind.displayOrder
+            }
+            if lhs.windowMinutes != rhs.windowMinutes {
+                return lhs.windowMinutes > rhs.windowMinutes
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
     private var visiblePoints: [HistoryPoint] {
         model.historyPoints.filter { visibleStreamIDs.contains($0.streamID) }
+    }
+
+    /// 按 streamID 预分组（点按时间升序），供悬停时二分查找最近点。
+    private func grouped(_ points: [HistoryPoint]) -> [String: [HistoryPoint]] {
+        Dictionary(grouping: points, by: \.streamID)
+    }
+
+    /// 升序点列中二分查找距 date 最近的点，避免每帧线性扫描。
+    private func closestPoint(in points: [HistoryPoint], to date: Date) -> HistoryPoint? {
+        guard !points.isEmpty else { return nil }
+        let target = date.timeIntervalSince1970
+        var low = 0
+        var high = points.count
+        while low < high {
+            let mid = (low + high) / 2
+            if points[mid].observedAt.timeIntervalSince1970 < target {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low == 0 { return points[0] }
+        if low == points.count { return points[points.count - 1] }
+        let before = points[low - 1]
+        let after = points[low]
+        return abs(before.observedAt.timeIntervalSince1970 - target)
+            <= abs(after.observedAt.timeIntervalSince1970 - target) ? before : after
+    }
+
+    private func closestCreditsPoint(in points: [CreditsHistoryPoint], to date: Date) -> CreditsHistoryPoint? {
+        guard !points.isEmpty else { return nil }
+        let target = date.timeIntervalSince1970
+        var low = 0
+        var high = points.count
+        while low < high {
+            let mid = (low + high) / 2
+            if points[mid].observedAt.timeIntervalSince1970 < target {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low == 0 { return points[0] }
+        if low == points.count { return points[points.count - 1] }
+        let before = points[low - 1]
+        let after = points[low]
+        return abs(before.observedAt.timeIntervalSince1970 - target)
+            <= abs(after.observedAt.timeIntervalSince1970 - target) ? before : after
     }
 
     private var streamsByID: [String: HistoryStream] {
@@ -72,31 +133,29 @@ struct HistoryView: View {
         Array(Set(model.historyStreams.map(\.displayName))).sorted()
     }
 
-    private var chartXAxisDates: [Date] {
-        guard let first = visiblePoints.first?.observedAt,
-              let last = visiblePoints.last?.observedAt
+    private func chartXAxisDates(for points: [HistoryPoint]) -> [Date] {
+        guard let first = points.first?.observedAt,
+              let last = points.last?.observedAt
         else { return [] }
         let duration = last.timeIntervalSince(first)
         guard duration > 0 else { return [first] }
         return (0...5).map { first.addingTimeInterval(duration * Double($0) / 5) }
     }
 
-    private var chartYDomain: ClosedRange<Double> {
+    private func chartYDomain(for points: [HistoryPoint]) -> ClosedRange<Double> {
         HistoryChartScale.domain(
-            values: visiblePoints.map(\.remainingPercent),
+            values: points.map(\.remainingPercent),
             focused: focusesYAxis
         )
     }
 
-    private var selectedPoints: [HistoryPoint] {
+    private func selectedPoints(
+        in groups: [String: [HistoryPoint]],
+        names: [String: String]
+    ) -> [HistoryPoint] {
         guard let selectedDate else { return [] }
-        return Dictionary(grouping: visiblePoints, by: \.streamID).values.compactMap { points in
-            points.min {
-                abs($0.observedAt.timeIntervalSince(selectedDate))
-                    < abs($1.observedAt.timeIntervalSince(selectedDate))
-            }
-        }
-        .sorted { streamName($0.streamID) < streamName($1.streamID) }
+        return groups.compactMap { _, points in closestPoint(in: points, to: selectedDate) }
+            .sorted { (names[$0.streamID] ?? $0.streamID) < (names[$1.streamID] ?? $1.streamID) }
     }
 
     var body: some View {
@@ -253,9 +312,14 @@ struct HistoryView: View {
         if model.historyPoints.isEmpty {
             emptyHistory
         } else {
-            chart
+            // 每帧只过滤、分组、建名称映射一次，供图表、坐标轴、选中点复用，
+            // 避免鼠标移动时重复全量计算（streamName 在 Chart 闭包里被调用上千次）。
+            let points = visiblePoints
+            let groups = grouped(points)
+            let names = streamNames
+            chart(points: points, groups: groups, names: names)
             streamLegend
-            selectionSummary
+            selectionSummary(groups: groups, names: names)
         }
     }
 
@@ -266,7 +330,7 @@ struct HistoryView: View {
     ]
 
     private func streamColor(_ streamID: String) -> Color {
-        guard let index = model.historyStreams.firstIndex(where: { $0.id == streamID }) else {
+        guard let index = orderedStreams.firstIndex(where: { $0.id == streamID }) else {
             return .accentColor
         }
         return Self.streamPalette[index % Self.streamPalette.count]
@@ -276,7 +340,7 @@ struct HistoryView: View {
     private var streamLegend: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                ForEach(model.historyStreams) { stream in
+                ForEach(orderedStreams) { stream in
                     let isVisible = visibleStreamIDs.contains(stream.id)
                     Button {
                         if isVisible {
@@ -311,24 +375,31 @@ struct HistoryView: View {
         .frame(height: 24)
     }
 
-    private var chart: some View {
-        Chart {
-            ForEach(visiblePoints) { point in
+    private func chart(
+        points: [HistoryPoint],
+        groups: [String: [HistoryPoint]],
+        names: [String: String]
+    ) -> some View {
+        let yDomain = chartYDomain(for: points)
+        let highlights = selectedPoints(in: groups, names: names)
+        let name: (String) -> String = { names[$0] ?? $0 }
+        return Chart {
+            ForEach(points) { point in
                 LineMark(
                     x: .value("时间", point.observedAt),
                     y: .value("剩余", point.remainingPercent),
-                    series: .value("配额", streamName(point.streamID))
+                    series: .value("配额", name(point.streamID))
                 )
-                .foregroundStyle(by: .value("配额", streamName(point.streamID)))
+                .foregroundStyle(by: .value("配额", name(point.streamID)))
                 .interpolationMethod(.stepEnd)
             }
-            if visiblePoints.count <= 1_500 {
-                ForEach(visiblePoints) { point in
+            if points.count <= 1_500 {
+                ForEach(points) { point in
                     PointMark(
                         x: .value("原始记录时间", point.observedAt),
                         y: .value("原始剩余", point.remainingPercent)
                     )
-                    .foregroundStyle(by: .value("配额", streamName(point.streamID)))
+                    .foregroundStyle(by: .value("配额", name(point.streamID)))
                     .symbolSize(10)
                     .opacity(0.45)
                 }
@@ -337,8 +408,8 @@ struct HistoryView: View {
                 RectangleMark(
                     xStart: .value("观察开始", observation.intervalStart),
                     xEnd: .value("观察结束", observation.intervalEnd),
-                    yStart: .value("下限", chartYDomain.lowerBound),
-                    yEnd: .value("上限", chartYDomain.upperBound)
+                    yStart: .value("下限", yDomain.lowerBound),
+                    yEnd: .value("上限", yDomain.upperBound)
                 )
                 .foregroundStyle(.green.opacity(0.07))
                 RuleMark(x: .value(
@@ -354,20 +425,22 @@ struct HistoryView: View {
                 RuleMark(x: .value("选择", selectedDate))
                     .foregroundStyle(.secondary)
                     .lineStyle(StrokeStyle(lineWidth: 1))
-                ForEach(selectedPoints) { point in
+                ForEach(highlights) { point in
                     PointMark(
                         x: .value("选中时间", point.observedAt),
                         y: .value("选中额度", point.remainingPercent)
                     )
-                    .foregroundStyle(by: .value("配额", streamName(point.streamID)))
+                    .foregroundStyle(by: .value("配额", name(point.streamID)))
                     .symbolSize(45)
                 }
             }
         }
-        .chartYScale(domain: chartYDomain)
+        .chartYScale(domain: yDomain)
+        // 隐藏 Charts 自动图例：下方彩色胶囊是可点击的显隐开关，保留它即可。
+        .chartLegend(.hidden)
         .chartForegroundStyleScale(
-            domain: model.historyStreams.map(\.displayName),
-            range: model.historyStreams.map { streamColor($0.id) }
+            domain: orderedStreams.map(\.displayName),
+            range: orderedStreams.map { streamColor($0.id) }
         )
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { value in
@@ -380,7 +453,7 @@ struct HistoryView: View {
             }
         }
         .chartXAxis {
-            AxisMarks(preset: .aligned, values: chartXAxisDates) { value in
+            AxisMarks(preset: .aligned, values: chartXAxisDates(for: points)) { value in
                 AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
                 AxisValueLabel(format: range == .day
                     ? .dateTime.hour().minute()
@@ -390,27 +463,6 @@ struct HistoryView: View {
         .chartYAxisLabel("剩余百分比", position: .leading, alignment: .center)
         .chartXAxisLabel("时间", position: .bottom, alignment: .center)
         .chartXSelection(value: $selectedDate)
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let selectedDate,
-                   let xPosition = proxy.position(forX: selectedDate),
-                   let plotFrame = proxy.plotFrame {
-                    let plot = geometry[plotFrame]
-                    let anchorX = plot.minX + xPosition
-                    let tooltipWidth: CGFloat = 260
-                    let spacing: CGFloat = 10
-                    let tooltipX = anchorX < plot.midX
-                        ? min(plot.maxX - tooltipWidth / 2, anchorX + spacing + tooltipWidth / 2)
-                        : max(plot.minX + tooltipWidth / 2, anchorX - spacing - tooltipWidth / 2)
-
-                    selectionTooltip
-                        .frame(width: tooltipWidth, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .position(x: tooltipX, y: plot.minY + 42)
-                        .allowsHitTesting(false)
-                }
-            }
-        }
         .frame(minHeight: 300)
         .help("移动指针查看最接近该时刻的原始记录")
         .safeAreaInset(edge: .top, alignment: .trailing) {
@@ -422,35 +474,24 @@ struct HistoryView: View {
         }
     }
 
-    private var selectionTooltip: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(selectedDate ?? .now, format: .dateTime.month().day().hour().minute().second())
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-            ForEach(selectedPoints) { point in
-                Text("\(streamName(point.streamID))  \(QuotaSnapshot.format(percent: point.remainingPercent))%")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-        .shadow(radius: 2, y: 1)
-    }
-
     /// 悬停说明栏：固定高度、背景常驻，鼠标进出只替换文字内容，
     /// 不再因“提示/数值”两种内容高度不同而把图表顶得上下跳动。
-    private var selectionSummary: some View {
-        HStack(spacing: 12) {
-            if selectedPoints.isEmpty {
+    /// 选中数值不在图表内浮动显示（会遮挡折线），统一在这一栏展示。
+    private func selectionSummary(
+        groups: [String: [HistoryPoint]],
+        names: [String: String]
+    ) -> some View {
+        let highlights = selectedPoints(in: groups, names: names)
+        return HStack(spacing: 12) {
+            if highlights.isEmpty {
                 Text("小圆点是原始刷新记录；移动指针查看数值，绿色区间为观察到的重置或额度回升。")
                     .foregroundStyle(.secondary)
             } else {
                 Text(selectedDate ?? .now, format: .dateTime.month().day().hour().minute().second())
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                ForEach(selectedPoints) { point in
-                    Text("\(streamName(point.streamID)) \(QuotaSnapshot.format(percent: point.remainingPercent))%")
+                ForEach(highlights) { point in
+                    Text("\(names[point.streamID] ?? point.streamID) \(QuotaSnapshot.format(percent: point.remainingPercent))%")
                         .fontWeight(.medium)
                         .monospacedDigit()
                 }
@@ -469,17 +510,9 @@ struct HistoryView: View {
         model.creditsHistoryPoints.filter { $0.numericBalance != nil }
     }
 
-    private var selectedCreditsPoint: CreditsHistoryPoint? {
-        guard let selectedCreditsDate else { return nil }
-        return creditsNumericPoints.min {
-            abs($0.observedAt.timeIntervalSince(selectedCreditsDate))
-                < abs($1.observedAt.timeIntervalSince(selectedCreditsDate))
-        }
-    }
-
-    private var creditsChartXAxisDates: [Date] {
-        guard let first = creditsNumericPoints.first?.observedAt,
-              let last = creditsNumericPoints.last?.observedAt
+    private func creditsChartXAxisDates(for points: [CreditsHistoryPoint]) -> [Date] {
+        guard let first = points.first?.observedAt,
+              let last = points.last?.observedAt
         else { return [] }
         let duration = last.timeIntervalSince(first)
         guard duration > 0 else { return [first] }
@@ -488,15 +521,18 @@ struct HistoryView: View {
 
     @ViewBuilder
     private var creditsTrendContent: some View {
-        if creditsNumericPoints.isEmpty {
+        // 每帧只过滤一次数值点；选中点用二分查找，避免鼠标移动时线性扫描。
+        let points = creditsNumericPoints
+        if points.isEmpty {
             ContentUnavailableView(
                 "暂无 Credits 数值历史",
                 systemImage: "chart.xyaxis.line",
                 description: Text("只有服务端返回具体 balance 后才能绘制趋势；Available 和 Unlimited 仍会保留在原始记录中。")
             )
         } else {
+            let selected = selectedCreditsDate.flatMap { closestCreditsPoint(in: points, to: $0) }
             Chart {
-                ForEach(creditsNumericPoints) { point in
+                ForEach(points) { point in
                     if let balance = point.numericBalance {
                         LineMark(
                             x: .value("时间", point.observedAt),
@@ -506,7 +542,7 @@ struct HistoryView: View {
                         .foregroundStyle(.tint)
                     }
                 }
-                if let point = selectedCreditsPoint, let balance = point.numericBalance {
+                if let point = selected, let balance = point.numericBalance {
                     RuleMark(x: .value("选择", point.observedAt))
                         .foregroundStyle(.secondary)
                     PointMark(
@@ -517,7 +553,8 @@ struct HistoryView: View {
                     .foregroundStyle(.tint)
                 }
             }
-            .chartYScale(domain: Self.creditsDomain(creditsNumericPoints.compactMap(\.numericBalance)))
+            .chartLegend(.hidden)
+            .chartYScale(domain: Self.creditsDomain(points.compactMap(\.numericBalance)))
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { value in
                     AxisGridLine().foregroundStyle(.secondary.opacity(0.22))
@@ -529,7 +566,7 @@ struct HistoryView: View {
                 }
             }
             .chartXAxis {
-                AxisMarks(preset: .aligned, values: creditsChartXAxisDates) { value in
+                AxisMarks(preset: .aligned, values: creditsChartXAxisDates(for: points)) { value in
                     AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
                     AxisValueLabel(format: range == .day
                         ? .dateTime.hour().minute()
@@ -541,9 +578,9 @@ struct HistoryView: View {
             .chartXSelection(value: $selectedCreditsDate)
             .frame(minHeight: 340)
             .help("移动指针查看最接近该时刻的 Credits balance")
-            // 与额度窗口趋势一致：说明栏固定高度，悬停只换文字，不跳动。
+            // 与额度窗口趋势一致：说明栏固定高度，悬停只换文字，不跳动、不遮挡折线。
             HStack(spacing: 12) {
-                if let point = selectedCreditsPoint, let balance = point.numericBalance {
+                if let point = selected, let balance = point.numericBalance {
                     Text(Self.timestampFormatter.string(from: point.observedAt))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
