@@ -20,7 +20,7 @@ private enum HistorySection: String, CaseIterable, Identifiable {
 
 struct HistoryView: View {
     @Bindable var model: AppModel
-    @State private var range: HistoryRange = .day
+    @State private var range: HistoryRange = .week
     @State private var dataKind: HistoryDataKind = .windows
     @State private var section: HistorySection = .trend
     @State private var visibleStreamIDs: Set<String> = []
@@ -125,13 +125,39 @@ struct HistoryView: View {
         model.historyResetObservations.filter { visibleStreamIDs.contains($0.streamID) }
     }
 
+    // X 轴紧凑刻度：按实际数据首末时间等分，标签用数字格式避免中文过长重叠，
+    // 首/尾刻度左右锚定不溢出。
+    private static let axisHourFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static let axisDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "M/d"
+        return formatter
+    }()
+
+    private func axisTicks(first: Date?, last: Date?, count: Int = 6) -> [Date] {
+        guard let first, let last else { return [] }
+        let span = last.timeIntervalSince(first)
+        guard span > 60 else { return [first] }
+        return (0...count - 1).map { first.addingTimeInterval(span * Double($0) / Double(count - 1)) }
+    }
+
+    private func axisLabelText(_ date: Date, span: TimeInterval) -> some View {
+        Text(span >= 36 * 3600
+             ? Self.axisDayFormatter.string(from: date)
+             : Self.axisHourFormatter.string(from: date))
+            .font(.system(size: 10))
+            .monospacedDigit()
+    }
+
     private func chartXAxisDates(for points: [HistoryPoint]) -> [Date] {
-        guard let first = points.first?.observedAt,
-              let last = points.last?.observedAt
-        else { return [] }
-        let duration = last.timeIntervalSince(first)
-        guard duration > 0 else { return [first] }
-        return (0...5).map { first.addingTimeInterval(duration * Double($0) / 5) }
+        axisTicks(first: points.first?.observedAt, last: points.last?.observedAt)
     }
 
     private func chartYDomain(for points: [HistoryPoint]) -> ClosedRange<Double> {
@@ -195,6 +221,11 @@ struct HistoryView: View {
         }
         .onAppear {
             NSApplication.shared.activate(ignoringOtherApps: true)
+            // 窗口打开时不把控件设为默认第一响应者，避免出现粗焦点框；
+            // 需要键盘操作时 Tab 仍可按系统方式循环聚焦控件。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                NSApplication.shared.keyWindow?.makeFirstResponder(nil)
+            }
         }
     }
 
@@ -534,6 +565,7 @@ struct HistoryView: View {
         let yDomain = chartYDomain(for: points)
         let highlights = selectedPoints(in: groups, names: names)
         let name: (String) -> String = { names[$0] ?? $0 }
+        let ticks = chartXAxisDates(for: points)
         return Chart {
             ForEach(points) { point in
                 LineMark(
@@ -594,11 +626,24 @@ struct HistoryView: View {
             }
         }
         .chartXAxis {
-            AxisMarks(preset: .aligned, values: chartXAxisDates(for: points)) { value in
-                AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
-                AxisValueLabel(format: range == .day
-                    ? .dateTime.hour().minute()
-                    : .dateTime.month().day().hour())
+            if ticks.count == 6 {
+                let span = ticks[5].timeIntervalSince(ticks[0])
+                AxisMarks(preset: .aligned, values: Array(ticks[1...4])) { value in
+                    AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
+                    if let date = value.as(Date.self) {
+                        AxisValueLabel { axisLabelText(date, span: span) }
+                    }
+                }
+                AxisMarks(values: [ticks[0]]) { value in
+                    if let date = value.as(Date.self) {
+                        AxisValueLabel(anchor: .topLeading) { axisLabelText(date, span: span) }
+                    }
+                }
+                AxisMarks(values: [ticks[5]]) { value in
+                    if let date = value.as(Date.self) {
+                        AxisValueLabel(anchor: .topTrailing) { axisLabelText(date, span: span) }
+                    }
+                }
             }
         }
         .chartYAxisLabel("剩余百分比", position: .leading, alignment: .center)
@@ -638,15 +683,6 @@ struct HistoryView: View {
         model.creditsHistoryPoints.filter { $0.numericBalance != nil }
     }
 
-    private func creditsChartXAxisDates(for points: [CreditsHistoryPoint]) -> [Date] {
-        guard let first = points.first?.observedAt,
-              let last = points.last?.observedAt
-        else { return [] }
-        let duration = last.timeIntervalSince(first)
-        guard duration > 0 else { return [first] }
-        return (0...5).map { first.addingTimeInterval(duration * Double($0) / 5) }
-    }
-
     @ViewBuilder
     private var creditsTrendContent: some View {
         // 每帧只过滤一次数值点；选中点用二分查找，避免鼠标移动时线性扫描。
@@ -662,6 +698,7 @@ struct HistoryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let selected = selectedCreditsDate.flatMap { closestCreditsPoint(in: points, to: $0) }
+                let ticks = axisTicks(first: points.first?.observedAt, last: points.last?.observedAt)
                 // 悬停竖线和高亮点放在覆盖层：主图内容不随鼠标移动重布局。
                 Chart {
                     ForEach(points) { point in
@@ -688,11 +725,24 @@ struct HistoryView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(preset: .aligned, values: creditsChartXAxisDates(for: points)) { value in
-                        AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
-                        AxisValueLabel(format: range == .day
-                            ? .dateTime.hour().minute()
-                            : .dateTime.month().day().hour())
+                    if ticks.count == 6 {
+                        let span = ticks[5].timeIntervalSince(ticks[0])
+                        AxisMarks(preset: .aligned, values: Array(ticks[1...4])) { value in
+                            AxisGridLine().foregroundStyle(.secondary.opacity(0.14))
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel { axisLabelText(date, span: span) }
+                            }
+                        }
+                        AxisMarks(values: [ticks[0]]) { value in
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel(anchor: .topLeading) { axisLabelText(date, span: span) }
+                            }
+                        }
+                        AxisMarks(values: [ticks[5]]) { value in
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel(anchor: .topTrailing) { axisLabelText(date, span: span) }
+                            }
+                        }
                     }
                 }
                 .chartYAxisLabel("Credits", position: .leading, alignment: .center)

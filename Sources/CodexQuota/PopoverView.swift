@@ -575,11 +575,6 @@ struct PopoverView: View {
                         .font(.caption.monospacedDigit().weight(.medium))
                 }
                 Spacer()
-                Button { showHistoryWindow() } label: {
-                    Label("打开历史", systemImage: "arrow.up.right.square")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             if model.recentHistoryPoints.count >= 2 {
                 let ticks = compactTickDates(
@@ -669,11 +664,6 @@ struct PopoverView: View {
                         .font(.caption.monospacedDigit().weight(.medium))
                 }
                 Spacer()
-                Button { showHistoryWindow() } label: {
-                    Label("打开历史", systemImage: "arrow.up.right.square")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             }
             if numericPoints.count >= 2 {
                 let ticks = compactTickDates(
@@ -960,6 +950,8 @@ struct PopoverView: View {
             }
             application.activate(ignoringOtherApps: true)
             historyWindow.makeKeyAndOrderFront(nil)
+            // 不把控件设为默认第一响应者，避免历史窗口出现粗焦点框。
+            historyWindow.makeFirstResponder(nil)
         }
     }
 
