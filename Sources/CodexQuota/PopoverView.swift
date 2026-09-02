@@ -10,6 +10,7 @@ struct PopoverView: View {
     @State private var compactSelectedDate: Date?
     @State private var diagnosticMessage: String?
     @State private var isRunningDiagnostic = false
+    @State private var isShowingErrorDetails = false
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -32,18 +33,31 @@ struct PopoverView: View {
         return formatter
     }()
 
-    /// 浮层趋势图的范围切换（24 小时 / 7 天），分段控件足够小，不影响布局。
+    /// 浮层趋势图的范围切换：等宽小胶囊，字号与“趋势”标签一致，不抢视觉。
     private var compactRangePicker: some View {
-        Picker("", selection: Binding(
-            get: { model.compactTrendDays },
-            set: { model.setCompactTrendDays($0) }
-        )) {
-            Text("24 小时").tag(1)
-            Text("7 天").tag(7)
+        HStack(spacing: 2) {
+            ForEach([(1, "24H"), (7, "7D")], id: \.0) { days, label in
+                let selected = model.compactTrendDays == days
+                Button {
+                    model.setCompactTrendDays(days)
+                } label: {
+                    Text(label)
+                        .font(.caption2.weight(.medium))
+                        .frame(width: 34, height: 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
+                        )
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(width: 112)
+        .padding(2)
+        .background(Capsule().fill(Color.primary.opacity(0.05)))
+        .overlay(
+            Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.5)
+        )
     }
 
     var body: some View {
@@ -98,21 +112,55 @@ struct PopoverView: View {
         }
     }
 
-    /// 固定单行错误条：完整信息悬停可见，绝不多行撑高浮层。
+    /// 固定单行错误条：点击弹出完整详情（可选择、可复制），绝不多行撑高浮层。
     private func errorStrip(_ error: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption2)
-                .foregroundStyle(.orange)
-            Text(error)
-                .font(.caption2)
-                .foregroundStyle(.orange)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
+        Button {
+            isShowingErrorDetails = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                Text(error)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                Image(systemName: "doc.on.doc")
+                    .font(.caption2)
+            }
+            .foregroundStyle(.orange)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .frame(height: 18)
-        .help(error)
+        .help("点击查看并复制完整错误信息")
+        .popover(isPresented: $isShowingErrorDetails) {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("刷新错误详情", systemImage: "exclamationmark.triangle.fill")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+                ScrollView {
+                    Text(error)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 130)
+                HStack {
+                    Text("复制后可直接粘贴反馈或排查")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("复制错误信息") {
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        pasteboard.setString(error, forType: .string)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(width: 330)
+        }
     }
 
     private var headerBar: some View {
@@ -457,16 +505,6 @@ struct PopoverView: View {
         }
     }
 
-    private var compactXAxisDates: [Date] {
-        let dates = model.isDisplayingCredits
-            ? model.recentCreditsPoints.map(\.observedAt)
-            : model.recentHistoryPoints.map(\.observedAt)
-        guard let first = dates.first,
-              let last = dates.last
-        else { return [] }
-        return first == last ? [first] : [first, last]
-    }
-
     private var compactYDomain: ClosedRange<Double> {
         HistoryChartScale.domain(
             values: model.recentHistoryPoints.map(\.remainingPercent),
@@ -536,11 +574,11 @@ struct PopoverView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(preset: .aligned, values: compactXAxisDates) { value in
+                    AxisMarks(preset: .aligned, values: .automatic(desiredCount: 5)) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                         AxisValueLabel(format: model.compactTrendDays == 1
                             ? .dateTime.hour().minute()
-                            : .dateTime.month().day().hour())
+                            : .dateTime.month().day())
                     }
                 }
                 .chartXSelection(value: $compactSelectedDate)
@@ -617,11 +655,11 @@ struct PopoverView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(preset: .aligned, values: compactXAxisDates) { value in
+                    AxisMarks(preset: .aligned, values: .automatic(desiredCount: 5)) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
                         AxisValueLabel(format: model.compactTrendDays == 1
                             ? .dateTime.hour().minute()
-                            : .dateTime.month().day().hour())
+                            : .dateTime.month().day())
                     }
                 }
                 .chartXSelection(value: $compactSelectedDate)
