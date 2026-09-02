@@ -8,6 +8,8 @@
     <string>Codex 额度</string>
     <key>CFBundleExecutable</key>
     <string>CodexQuota</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
 	<string>local.codex.quota-menubar.clean</string>
     <key>CFBundleInfoDictionaryVersion</key>

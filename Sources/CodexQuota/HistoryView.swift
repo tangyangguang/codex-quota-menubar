@@ -151,21 +151,21 @@ struct HistoryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 10) {
+            // 头部完全固定：工具栏、页签、筛选行不随页签内容变化。
             toolbar
-            coverageBar
+            sectionTabs
             Divider()
             // 筛选胶囊行固定在内容区上方：趋势/重置事件/原始记录三个页签
             // 共用同一行、同一位置，切换页签时不再上下跳动。
             if dataKind == .windows {
                 streamLegend(showsFocusToggle: section == .trend)
             }
+            // 弹性主体：吸收所有页签内容差异，头部和底部状态栏位置纹丝不动，
+            // 窗口尺寸也不随页签变化。
             content
-            if let error = model.historyErrorMessage {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            statusBar
         }
         .padding(18)
         .frame(minWidth: 820, minHeight: 520)
@@ -228,46 +228,114 @@ struct HistoryView: View {
         }
     }
 
-    private var coverageBar: some View {
+    /// 页签切换行：靠左对齐，无多余标签。
+    private var sectionTabs: some View {
+        Picker("", selection: $section) {
+            ForEach(dataKind == .windows ? HistorySection.allCases : [.trend, .raw]) { item in
+                Text(item.label).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: dataKind == .windows ? 240 : 180)
+    }
+
+    /// 底部状态栏：次要统计信息与页签相关操作统一放这里，带淡色背景，
+    /// 图标使用区分色，避免整行灰扑扑一片。
+    private var statusBar: some View {
         let coverage = dataKind == .windows ? model.historyCoverage : model.creditsHistoryCoverage
-        return HStack(spacing: 12) {
-            Picker("内容", selection: $section) {
-                ForEach(dataKind == .windows ? HistorySection.allCases : [.trend, .raw]) { item in
-                    Text(item.label).tag(item)
+        return HStack(spacing: 14) {
+            if let error = model.historyErrorMessage {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(error).foregroundStyle(.orange)
+                }
+            } else {
+                statusItem("arrow.clockwise", "\(coverage.snapshotCount) 次刷新", tint: .blue)
+                statusItem("list.bullet.rectangle", "\(coverage.sampleCount) 条\(dataKind == .windows ? "窗口" : "Credits")记录", tint: .teal)
+                if coverage.snapshotCount > 1 {
+                    statusItem("timer", "最长间隔 \(Self.durationText(coverage.maximumGap))", tint: .orange)
+                        .help("刷新失败、电脑休眠或应用未运行都会形成记录间隔")
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(width: dataKind == .windows ? 300 : 210)
-
-            // 统计信息合并为一行，宽度不够时尾部截断，绝不换行把布局顶高。
-            Text(coverageSummary(coverage))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help("刷新失败、电脑休眠或应用未运行都会形成记录间隔")
-
             Spacer(minLength: 8)
+            statusBarTrailing
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
 
-            if section == .trend
-                && (dataKind == .windows ? model.historyChartIsSampled : model.creditsHistoryChartIsSampled) {
+    private func statusItem(_ icon: String, _ text: String, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .foregroundStyle(tint)
+            Text(text)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var statusBarTrailing: some View {
+        switch section {
+        case .trend:
+            if dataKind == .windows ? model.historyChartIsSampled : model.creditsHistoryChartIsSampled {
                 Text("趋势已抽样 · 原始记录完整")
-                    .font(.caption2)
                     .foregroundStyle(.orange)
-                    .lineLimit(1)
+            }
+        case .resets:
+            EmptyView()
+        case .raw:
+            if dataKind == .windows {
+                Text("显示 \(filteredRawSamples.count) 条 · 已载入 \(model.historyRawSamples.count)/\(model.historyCoverage.sampleCount)")
+                    .foregroundStyle(.secondary)
+                if model.historyRawHasMore {
+                    loadMoreButton(windows: true)
+                }
+            } else {
+                Text("已载入 \(model.creditsHistoryRawSamples.count)/\(model.creditsHistoryCoverage.sampleCount) 条")
+                    .foregroundStyle(.secondary)
+                if model.creditsHistoryRawHasMore {
+                    loadMoreButton(windows: false)
+                }
             }
         }
     }
 
-    private func coverageSummary(_ coverage: HistoryCoverage) -> String {
-        var parts = [
-            "\(coverage.snapshotCount) 次成功刷新",
-            "\(coverage.sampleCount) 条\(dataKind == .windows ? "窗口" : "Credits")记录"
-        ]
-        if coverage.snapshotCount > 1 {
-            parts.append("最长间隔 \(Self.durationText(coverage.maximumGap))")
+    private func loadMoreButton(windows: Bool) -> some View {
+        let isLoading = windows ? isLoadingMoreRaw : isLoadingMoreCreditsRaw
+        return Button {
+            if windows {
+                isLoadingMoreRaw = true
+                Task {
+                    await model.loadMoreRawHistory(range: range)
+                    isLoadingMoreRaw = false
+                }
+            } else {
+                isLoadingMoreCreditsRaw = true
+                Task {
+                    await model.loadMoreRawCreditsHistory(range: range)
+                    isLoadingMoreCreditsRaw = false
+                }
+            }
+        } label: {
+            if isLoading {
+                ProgressView().controlSize(.small)
+            } else {
+                Text("加载更早记录")
+            }
         }
-        return parts.joined(separator: "  ·  ")
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(isLoading)
     }
 
     /// 三个页签统一的页签头行：固定高度，保证切换页签时下方主体起始位置纹丝不动。
@@ -692,6 +760,7 @@ struct HistoryView: View {
                 systemImage: "clock",
                 description: Text("新版本会在每次实时刷新成功并收到 Credits 状态时记录。")
             )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 sectionHeaderLine("Credits 状态为服务端原值；差值只表示相邻观测变化，不推断为消费或充值。")
@@ -719,28 +788,6 @@ struct HistoryView: View {
                 }
                 .frame(minHeight: 320)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                HStack {
-                    Text("已载入 \(model.creditsHistoryRawSamples.count) / \(model.creditsHistoryCoverage.sampleCount) 条")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if model.creditsHistoryRawHasMore {
-                        Button {
-                            isLoadingMoreCreditsRaw = true
-                            Task {
-                                await model.loadMoreRawCreditsHistory(range: range)
-                                isLoadingMoreCreditsRaw = false
-                            }
-                        } label: {
-                            if isLoadingMoreCreditsRaw {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("加载更早记录")
-                            }
-                        }
-                        .disabled(isLoadingMoreCreditsRaw)
-                    }
-                }
             }
         }
     }
@@ -824,9 +871,10 @@ struct HistoryView: View {
     private var rawContent: some View {
         if model.historyRawSamples.isEmpty {
             emptyHistory
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(alignment: .leading, spacing: 8) {
-                sectionHeaderLine("当前显示 \(filteredRawSamples.count) 条记录")
+                sectionHeaderLine("每一行是一次成功刷新中的一个额度窗口；当前显示 \(filteredRawSamples.count) 条。")
                 Table(filteredRawSamples) {
                     TableColumn("记录时间") { sample in
                         Text(Self.timestampFormatter.string(from: sample.observedAt))
@@ -855,33 +903,6 @@ struct HistoryView: View {
                 }
                 .frame(minHeight: 300)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                HStack(spacing: 10) {
-                    Text("每一行是一次成功刷新中的一个额度窗口；失败、休眠和应用未运行期间没有样本。")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer()
-                    Text("已载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if model.historyRawHasMore {
-                        Button {
-                            isLoadingMoreRaw = true
-                            Task {
-                                await model.loadMoreRawHistory(range: range)
-                                isLoadingMoreRaw = false
-                            }
-                        } label: {
-                            if isLoadingMoreRaw {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Text("加载更早记录")
-                            }
-                        }
-                        .disabled(isLoadingMoreRaw)
-                    }
-                }
             }
         }
     }
