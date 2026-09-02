@@ -69,19 +69,36 @@ struct PopoverView: View {
     // MARK: - 主页面
 
     private var mainView: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
             headerBar
-            identityCard
+            identityStatusCard
+            if let error = model.errorMessage {
+                errorStrip(error)
+            }
             metricSelectionSection
             bigQuota
             windowOverviewSection
-            resetCreditsSection
             trendSection
-            quotaDetailsSection
-            statusSection
             Divider()
             footer
         }
+    }
+
+    /// 固定单行错误条：完整信息悬停可见，绝不多行撑高浮层。
+    private func errorStrip(_ error: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            Text(error)
+                .font(.caption2)
+                .foregroundStyle(.orange)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .frame(height: 18)
+        .help(error)
     }
 
     private var headerBar: some View {
@@ -122,22 +139,36 @@ struct PopoverView: View {
         }
     }
 
+    /// 身份 + 状态合并为一张两行紧凑卡片，替代原来的身份卡、额度详情、状态三个重块。
     @ViewBuilder
-    private var identityCard: some View {
+    private var identityStatusCard: some View {
         if let installation = model.displaySnapshot?.installation {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(Self.planAccentColor(planType: installation.planType, accountType: installation.accountType))
-                    .frame(width: 8, height: 8)
-                Text(Self.identityTitle(for: installation))
-                    .font(.callout.weight(.medium))
-                Spacer()
-                if installation.requiresOpenaiAuth {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .help("账号需要重新走 OpenAI 认证")
+            VStack(alignment: .leading, spacing: 4) {
+                // 第 1 行：套餐 · 登录方式 · 邮箱（眼睛按钮可掩码）
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Self.planAccentColor(planType: installation.planType, accountType: installation.accountType))
+                        .frame(width: 7, height: 7)
+                    Text(Self.identityTitle(for: installation))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    if let email = installation.accountEmail, !email.isEmpty {
+                        Text(model.hideAccountEmail ? "••••••" : email)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 0)
+                    if installation.requiresOpenaiAuth {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .help("账号需要重新走 OpenAI 认证")
+                    }
                 }
+                // 第 2 行：数据源与刷新状态；失败时可点击重试。
+                statusLine
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -145,6 +176,67 @@ struct PopoverView: View {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color.primary.opacity(0.05))
             )
+        } else {
+            // 首次启动还没拿到账号时，状态行单独占位。
+            statusLine
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.primary.opacity(0.05))
+                )
+        }
+    }
+
+    @ViewBuilder
+    private var statusLine: some View {
+        if model.errorMessage != nil {
+            Button {
+                model.refresh()
+            } label: {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.orange).frame(width: 6, height: 6)
+                    Text("刷新失败，点击重试")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Spacer(minLength: 0)
+                    if let observedAt = model.displaySnapshot?.observedAt {
+                        Text("上次 \(Self.timeFormatter.string(from: observedAt))")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+        } else if let snapshot = model.displaySnapshot {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(snapshot.source == .appServer ? Color.green : Color.orange)
+                    .frame(width: 6, height: 6)
+                Text(snapshot.source.rawValue)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text("更新 \(Self.timeFormatter.string(from: snapshot.observedAt))")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                Spacer(minLength: 0)
+                if let next = model.nextScheduledRefreshAt {
+                    Text("下次 \(Self.nextRefreshFormatter.string(from: next))")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                Circle().fill(Color.secondary).frame(width: 6, height: 6)
+                Text("正在读取额度…")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
         }
     }
 
@@ -268,54 +360,29 @@ struct PopoverView: View {
                 .foregroundStyle(.secondary)
                 .frame(height: 88, alignment: .leading)
         }
-
-        if let error = model.errorMessage {
-            Label(error, systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    // MARK: - 额度详情
-
-    @ViewBuilder
-    private var quotaDetailsSection: some View {
-        if let installation = model.displaySnapshot?.installation {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("额度详情")
-                detailRow(label: "套餐", value: Self.planDisplayName(planType: installation.planType))
-                if let email = installation.accountEmail, !email.isEmpty {
-                    detailRow(
-                        label: "账号",
-                        value: model.hideAccountEmail ? "••••••" : email
-                    )
-                }
-                detailRow(
-                    label: "登录方式",
-                    value: AccountProvider(raw: installation.accountType).displayName
-                )
-            }
-        }
     }
 
     // MARK: - 窗口与重置券
 
+    /// 全部额度窗口一览：无标题、行距收紧；重置券压缩为最后一行。
     @ViewBuilder
     private var windowOverviewSection: some View {
         if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("额度概览")
+            VStack(alignment: .leading, spacing: 3) {
                 ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(Self.windowDisplayName(window))
                             .foregroundStyle(.secondary)
-                        Spacer()
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 8)
                         Text("\(QuotaSnapshot.format(percent: window.remainingPercent))%")
                             .fontWeight(window.streamID == model.displayWindow?.streamID ? .semibold : .regular)
                             .monospacedDigit()
-                        Text("· \(Self.timeRemaining(until: window.resetsAt))")
+                        Text(Self.timeRemaining(until: window.resetsAt))
                             .foregroundStyle(.tertiary)
+                            .frame(width: 88, alignment: .trailing)
+                            .lineLimit(1)
                     }
                     .font(.system(size: 12))
                     .help("\(Self.dateFormatter.string(from: window.resetsAt)) 重置 · \(Self.windowLengthText(minutes: window.windowMinutes))")
@@ -323,33 +390,36 @@ struct PopoverView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("Credits")
                         .foregroundStyle(.secondary)
-                    Spacer()
+                    Spacer(minLength: 8)
                     Text(snapshot.credits?.displayText ?? "—")
                         .fontWeight(model.isDisplayingCredits ? .semibold : .regular)
                         .monospacedDigit()
                 }
                 .font(.system(size: 12))
                 .help("Codex 服务返回的 Credits.balance；没有币种信息，不代表特定货币")
+                if let credits = snapshot.resetCredits, credits.availableCount > 0 {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("额度重置券")
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        Text(resetCreditsText(credits))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                    }
+                    .font(.system(size: 12))
+                    .help(credits.credits.count < credits.availableCount
+                          ? "服务仅返回了部分详情，可用总数以服务端计数为准"
+                          : "可用额度重置券，应用只读展示，不会代为使用")
+                }
             }
         }
     }
 
-    @ViewBuilder
-    private var resetCreditsSection: some View {
-        if let credits = model.displaySnapshot?.resetCredits, credits.availableCount > 0 {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("额度重置券")
-                detailRow(label: "可用数量", value: "\(credits.availableCount)")
-                if let expiry = credits.credits.compactMap(\.expiresAt).min() {
-                    detailRow(label: "最早到期", value: Self.dateFormatter.string(from: expiry))
-                }
-                if credits.credits.count < credits.availableCount {
-                    Text("服务仅返回了部分详情，可用总数以服务端计数为准。")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
-            }
+    private func resetCreditsText(_ credits: ResetCreditInfo) -> String {
+        if let expiry = credits.credits.compactMap(\.expiresAt).min() {
+            return "\(credits.availableCount) 张 · \(Self.dateFormatter.string(from: expiry))到期"
         }
+        return "\(credits.availableCount) 张"
     }
 
     private var compactSelectedPoint: HistoryPoint? {
@@ -543,56 +613,6 @@ struct PopoverView: View {
                     .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
                     .padding(.horizontal, 10)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-            }
-        }
-    }
-
-    // MARK: - 状态
-
-    @ViewBuilder
-    private var statusSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            sectionHeader("状态")
-            if let source = model.displaySnapshot?.source {
-                HStack(spacing: 8) {
-                    Text("数据源")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Circle()
-                        .fill(source == .appServer ? Color.green : Color.orange)
-                        .frame(width: 7, height: 7)
-                    Text(source.rawValue)
-                        .foregroundStyle(.primary)
-                }
-                .font(.system(size: 12))
-            }
-            if let observedAt = model.displaySnapshot?.observedAt {
-                HStack(spacing: 8) {
-                    Text("最后更新")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(Self.timeFormatter.string(from: observedAt))
-                        .monospacedDigit()
-                    if model.isShowingStaleData {
-                        Text("（刷新未成功）")
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .font(.system(size: 12))
-            }
-            // 下次刷新：直接显示定时器的下一次计划触发时刻；
-            // 刷新失败时该时间仍然有效（定时器继续跑），不会再出现“下次刷新在过去”的矛盾。
-            if let next = model.nextScheduledRefreshAt {
-                HStack(spacing: 8) {
-                    Text("下次刷新")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(Self.nextRefreshFormatter.string(from: next))
-                        .monospacedDigit()
-                    Text("（\(model.refreshInterval.label)周期）")
-                        .foregroundStyle(.tertiary)
-                }
-                .font(.system(size: 12))
             }
         }
     }
@@ -835,34 +855,6 @@ struct PopoverView: View {
         .buttonStyle(.plain)
         .focusable(false)
         .font(.callout)
-    }
-
-    private func sectionHeader(_ title: String) -> some View {
-        HStack(spacing: 8) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(height: 1)
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .tracking(0.5)
-            Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(height: 1)
-        }
-    }
-
-    private func detailRow(label: String, value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(label)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Text(value)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .font(.system(size: 12))
     }
 
     private static func planDisplayName(planType: String?) -> String {
