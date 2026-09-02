@@ -303,7 +303,6 @@ enum QuotaError: LocalizedError, Sendable {
     case appServer(String)
     /// 服务端没有返回任何可用窗口（旧版叫 noWeeklyWindow，但实际应该是“没有任何窗口”）。
     case noUsableWindow
-    case noLocalSnapshot
 
     var errorDescription: String? {
         switch self {
@@ -315,8 +314,6 @@ enum QuotaError: LocalizedError, Sendable {
             return "读取额度失败：\(message)"
         case .noUsableWindow:
             return "服务未返回额度数据"
-        case .noLocalSnapshot:
-            return "暂无额度数据"
         }
     }
 }

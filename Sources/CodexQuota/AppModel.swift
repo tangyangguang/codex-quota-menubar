@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import ServiceManagement
 
 /// 自动刷新间隔的可选项（秒）。默认 30 秒。
 enum RefreshInterval: Int, CaseIterable, Identifiable {
@@ -23,34 +24,6 @@ enum RefreshInterval: Int, CaseIterable, Identifiable {
         case .twoMinutes: return "2 分钟"
         case .threeMinutes: return "3 分钟"
         case .fiveMinutes: return "5 分钟"
-        }
-    }
-}
-
-/// 用户在面板里选的"显示哪个窗口"。
-/// - auto：优先周窗口，其次月/其他长窗口，最后才显示短窗口。
-/// - weekly / monthly：只在该 kind 范围内选；找不到就回退到 auto 逻辑并打 warning。
-enum WindowPreference: String, CaseIterable, Identifiable {
-    case auto
-    case weekly
-    case monthly
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .auto: return "自动（推荐）"
-        case .weekly: return "周额度"
-        case .monthly: return "月额度"
-        }
-    }
-
-    /// 偏好对应的副标题（一行说明）。
-    var hint: String {
-        switch self {
-        case .auto: return "按账号可用窗口自动选"
-        case .weekly: return "只显示 6 – 8 天的窗口"
-        case .monthly: return "只显示 28 – 32 天的窗口"
         }
     }
 }
@@ -121,9 +94,6 @@ final class AppModel {
     @ObservationIgnored private var refreshRequestedWhileBusy = false
     @ObservationIgnored private var didRegisterSleepWakeObservers = false
     @ObservationIgnored private var metricSelectionAccountKey: String?
-    /// “窗口 0% 自动切 Credits”触发后的临时状态：仅本次运行有效，不写持久化；
-    /// 窗口恢复后自动切回，用户手动选择指标时立即取消。
-    @ObservationIgnored private var didAutoSwitchToCredits = false
     /// 历史加载代际计数：快速切换范围/账号时，过期任务的结果不得写回界面。
     @ObservationIgnored private var historyLoadGeneration = 0
     /// 最近一次历史加载对应的范围与账号；相同则自动刷新不重置 raw 分页。
@@ -139,11 +109,9 @@ final class AppModel {
     )
     private static let refreshIntervalDefaultsKey = "refreshIntervalSeconds"
     private static let selectedInstallationDefaultsKey = "selectedCodexExecutable"
-    private static let windowPreferenceDefaultsKey = "windowPreference"
     private static let lastHistoryAccountKeyDefaultsKey = "lastHistoryAccountKey"
     private static let hideAccountEmailDefaultsKey = "hideAccountEmail"
     private static let metricSelectionsDefaultsKey = "menuBarMetricSelectionsByAccount"
-    private static let autoSwitchToCreditsDefaultsKey = "autoSwitchToCreditsWhenWindowEmpty"
     static let creditsMetricID = "credits"
 
     /// 当前自动刷新间隔。修改后会持久化并重建定时器。
@@ -187,7 +155,6 @@ final class AppModel {
             recentCreditsPoints = []
             selectedMetricID = nil
             metricSelectionAccountKey = nil
-            didAutoSwitchToCredits = false
             loadedHistoryRange = nil
             loadedHistoryAccountKey = nil
             historyLoadGeneration += 1
@@ -202,19 +169,6 @@ final class AppModel {
         reloadRecentHistory()
     }
 
-    /// 用户选择的“显示哪个窗口”偏好。
-    var windowPreference: WindowPreference {
-        didSet {
-            guard oldValue != windowPreference else { return }
-            UserDefaults.standard.set(windowPreference.rawValue, forKey: Self.windowPreferenceDefaultsKey)
-            if selectedMetricID != Self.creditsMetricID {
-                selectedMetricID = nil
-                persistMetricSelection()
-            }
-            reloadRecentHistory()
-        }
-    }
-
     /// 是否隐藏账号邮箱等身份信息（录屏分享时用）。
     /// true 时界面用掩码替代邮箱，套餐、登录方式与额度数据照常显示。
     var hideAccountEmail: Bool {
@@ -224,15 +178,24 @@ final class AppModel {
         }
     }
 
-    /// 可选规则：当前选中的百分比窗口明确为 0 且 Credits 可用时，切换菜单栏指标。
-    var autoSwitchToCreditsWhenWindowEmpty: Bool {
-        didSet {
-            guard oldValue != autoSwitchToCreditsWhenWindowEmpty else { return }
-            UserDefaults.standard.set(
-                autoSwitchToCreditsWhenWindowEmpty,
-                forKey: Self.autoSwitchToCreditsDefaultsKey
-            )
+    /// 开机自动启动开关状态（SMAppService 登录项）。
+    private(set) var launchAtLoginEnabled = false
+    private(set) var launchAtLoginError: String?
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        launchAtLoginError = nil
+        do {
+            if enabled {
+                if SMAppService.mainApp.status != .enabled {
+                    try SMAppService.mainApp.register()
+                }
+            } else if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            launchAtLoginError = error.localizedDescription
         }
+        launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
     }
 
     init() {
@@ -251,12 +214,8 @@ final class AppModel {
         } else {
             selectedInstallationID = storedInstallationID
         }
-        let pref = UserDefaults.standard.string(forKey: Self.windowPreferenceDefaultsKey)
-        windowPreference = pref.flatMap(WindowPreference.init(rawValue:)) ?? .auto
         hideAccountEmail = UserDefaults.standard.bool(forKey: Self.hideAccountEmailDefaultsKey)
-        autoSwitchToCreditsWhenWindowEmpty = UserDefaults.standard.bool(
-            forKey: Self.autoSwitchToCreditsDefaultsKey
-        )
+        launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
         selectedMetricID = nil
     }
 
@@ -269,8 +228,8 @@ final class AppModel {
         return lastReliableSnapshot
     }
 
-    /// 当前应展示的窗口（按 `windowPreference` 从 `displaySnapshot.windows` 里挑一个）。
-    /// nil 表示"完全没有数据"。
+    /// 当前应展示的窗口：用户在主面板手动选过就用所选；否则按固定优先级
+    /// （周 → 月 → 其他长窗口 → 短窗口）自动挑一个。nil 表示"完全没有数据"。
     var displayWindow: RateWindow? {
         guard let snapshot = displaySnapshot else { return nil }
         if let selectedMetricID,
@@ -278,7 +237,7 @@ final class AppModel {
            let selected = snapshot.windows.first(where: { $0.streamID == selectedMetricID }) {
             return selected
         }
-        return Self.selectWindow(from: snapshot.windows, preference: windowPreference)
+        return Self.selectWindow(from: snapshot.windows)
     }
 
     var isDisplayingCredits: Bool {
@@ -311,8 +270,6 @@ final class AppModel {
         guard id == Self.creditsMetricID
                 || displaySnapshot?.windows.contains(where: { $0.streamID == id }) == true
         else { return }
-        // 用户手动选择后，自动切换规则不再接管。
-        didAutoSwitchToCredits = false
         selectedMetricID = id
         persistMetricSelection()
         reloadRecentHistory()
@@ -328,19 +285,6 @@ final class AppModel {
             return window.kind.displayName(windowMinutes: window.windowMinutes)
         case .other:
             return window.kind.displayName(windowMinutes: window.windowMinutes)
-        }
-    }
-
-    /// 用户选了某个偏好，但当前账号没返回对应 kind 的窗口时为 true；UI 用于追加提示。
-    var windowPreferenceIsFallback: Bool {
-        guard let snapshot = displaySnapshot else { return false }
-        switch windowPreference {
-        case .auto:
-            return false
-        case .weekly:
-            return !snapshot.windows.contains(where: { $0.kind == .weekly })
-        case .monthly:
-            return !snapshot.windows.contains(where: { $0.kind == .monthly })
         }
     }
 
@@ -364,20 +308,10 @@ final class AppModel {
         return false
     }
 
-    /// 按用户偏好从一组窗口里选一个。
-    /// - auto：周 → 月 → 其他长窗口 → 短窗口，保持应用原有“周额度”语义。
-    /// - weekly / monthly：限定 kind；找不到就按 auto 顺序回退。
+    /// 从一组窗口里按固定优先级选一个：周 → 月 → 其他长窗口 → 短窗口。
     /// 标记 nonisolated 是为了让测试（不在 MainActor 上）也能同步调用。
-    nonisolated static func selectWindow(from windows: [RateWindow], preference: WindowPreference) -> RateWindow? {
+    nonisolated static func selectWindow(from windows: [RateWindow]) -> RateWindow? {
         guard !windows.isEmpty else { return nil }
-        switch preference {
-        case .weekly:
-            if let weekly = windows.first(where: { $0.kind == .weekly }) { return weekly }
-        case .monthly:
-            if let monthly = windows.first(where: { $0.kind == .monthly }) { return monthly }
-        case .auto:
-            break
-        }
         for kind in [RateWindowKind.weekly, .monthly, .other, .short] {
             if let window = windows.first(where: { $0.kind == kind }) { return window }
         }
@@ -409,8 +343,6 @@ final class AppModel {
                 snapshot = value
                 mergeInstallation(from: value)
                 restoreMetricSelectionIfNeeded(for: value)
-                revertAutomaticMetricSwitchIfRecovered(for: value)
-                applyAutomaticMetricRuleIfNeeded(for: value)
                 // 只有 app-server 实时数据才记为“可信”，用于失败时回退显示。
                 // sessionLog 路径不污染 lastReliableSnapshot。
                 if value.source == .appServer {
@@ -741,30 +673,6 @@ final class AppModel {
         }
     }
 
-    /// 自动切到 Credits 只是临时措施：窗口额度恢复（>0）后自动切回，
-    /// 不把自动选择写进持久化配置。
-    private func revertAutomaticMetricSwitchIfRecovered(for value: QuotaSnapshot) {
-        guard didAutoSwitchToCredits,
-              selectedMetricID == Self.creditsMetricID else { return }
-        let preferredWindow = Self.selectWindow(from: value.windows, preference: windowPreference)
-        if (preferredWindow?.remainingPercent ?? 0) > 0 {
-            didAutoSwitchToCredits = false
-            selectedMetricID = nil
-        }
-    }
-
-    private func applyAutomaticMetricRuleIfNeeded(for value: QuotaSnapshot) {
-        guard autoSwitchToCreditsWhenWindowEmpty,
-              !isDisplayingCredits,
-              !didAutoSwitchToCredits,
-              Self.selectWindow(from: value.windows, preference: windowPreference)?.remainingPercent == 0,
-              value.credits?.isAvailable == true
-        else { return }
-        didAutoSwitchToCredits = true
-        selectedMetricID = Self.creditsMetricID
-        // 故意不持久化：这是一次性自动切换，窗口恢复或用户手动选择后即失效。
-    }
-
     private func persistMetricSelection() {
         guard let accountKey = metricSelectionAccountKey ?? currentHistoryAccountKey else { return }
         var selections = UserDefaults.standard.dictionary(
@@ -839,30 +747,6 @@ final class AppModel {
         task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         task.arguments = ["-e", script]
         try? task.run()
-    }
-
-    /// 设置页诊断：显式读取本地会话日志里的最近一次额度快照。
-    /// 只读、不进入定时刷新、不写入历史数据库。
-    func loadLocalSessionDiagnostic() async -> String {
-        do {
-            let snapshot = try await Task.detached {
-                try QuotaProvider().fetchFromLocalFallback()
-            }.value
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "zh_CN")
-            formatter.dateFormat = "M月d日 HH:mm:ss"
-            var lines = ["本地快照时间：\(formatter.string(from: snapshot.observedAt))"]
-            for window in snapshot.windows {
-                lines.append("\(window.displayName)：剩余 \(QuotaSnapshot.format(percent: window.remainingPercent))%")
-            }
-            if let credits = snapshot.credits {
-                lines.append("Credits：\(credits.displayText)")
-            }
-            lines.append("注意：这是会话日志中的旧快照，不代表当前额度，也不会写入历史。")
-            return lines.joined(separator: "\n")
-        } catch {
-            return "未能从本地会话读取快照：\(error.localizedDescription)"
-        }
     }
 
     private func mergeInstallation(from snapshot: QuotaSnapshot) {

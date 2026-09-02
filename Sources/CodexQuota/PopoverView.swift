@@ -8,8 +8,6 @@ struct PopoverView: View {
     @State private var isShowingSettings = false
     @State private var isConfirmingHistoryClear = false
     @State private var compactSelectedDate: Date?
-    @State private var diagnosticMessage: String?
-    @State private var isRunningDiagnostic = false
     @State private var isShowingErrorDetails = false
 
     private static let dateFormatter: DateFormatter = {
@@ -121,14 +119,6 @@ struct PopoverView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("此操作不可撤销，不会影响 Codex 登录态或服务端额度。")
-        }
-        .alert("本地会话诊断", isPresented: Binding(
-            get: { diagnosticMessage != nil },
-            set: { if !$0 { diagnosticMessage = nil } }
-        )) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text(diagnosticMessage ?? "")
         }
     }
 
@@ -448,11 +438,6 @@ struct PopoverView: View {
                     .lineLimit(1)
             }
             .frame(height: 88, alignment: .topLeading)
-            if model.windowPreferenceIsFallback && !model.isDisplayingCredits {
-                Label("当前账号未返回 \(model.windowPreference.label)，已自动回退", systemImage: "info.circle")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            }
         } else if model.isRefreshing {
             Text("正在读取额度…")
                 .font(.title3)
@@ -763,171 +748,149 @@ struct PopoverView: View {
     // MARK: - 设置页面
 
     private var settingsView: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        isShowingSettings = false
-                    }
-                } label: {
-                    Image(systemName: "chevron.left")
-                    Text("返回")
-                }
-                .buttonStyle(.plain)
-                .focusable(false)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Text("设置")
-                    .font(.headline)
-            }
-
-            Divider()
-
-            // 显示窗口
-            VStack(alignment: .leading, spacing: 4) {
-                Text("显示窗口")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(WindowPreference.allCases) { pref in
-                    preferenceRow(pref: pref)
-                }
-                Text("菜单栏和面板会显示所选窗口的剩余百分比；主页面可随时选择具体窗口或 Credits。")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 2)
-                Toggle("窗口为 0% 且 Credits 可用时自动切换", isOn: $model.autoSwitchToCreditsWhenWindowEmpty)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .padding(.top, 4)
-            }
-
-            Divider()
-
-            // 账号选择
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("显示哪个 Codex 账号")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if model.isInspectingInstallations {
-                        ProgressView()
-                            .controlSize(.mini)
-                    }
-                }
-                Picker("", selection: $model.selectedInstallationID) {
-                    Text("自动选择（优先 ChatGPT）")
-                        .tag("")
-                    ForEach(model.installations) { installation in
-                        Text("\(installation.displayName) · \(installation.accountLabel(maskingEmail: model.hideAccountEmail))")
-                            .tag(installation.id)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Text("选定后只读取该安装，不会静默切换到其他账号。")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            Divider()
-
-            // 历史存储
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text("额度历史")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(model.historyDatabaseSizeText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Text("每次实时刷新成功后记录；原始数据不自动删除。")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                HStack {
-                    Button { showHistoryWindow() } label: {
-                        Label("查看历史", systemImage: "chart.xyaxis.line")
-                    }
-                    Spacer()
-                    Button("清空当前账号历史", role: .destructive) {
-                        isConfirmingHistoryClear = true
-                    }
-                    .disabled(model.currentHistoryAccountKey == nil)
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-            }
-
-            Divider()
-
-            // 诊断
-            VStack(alignment: .leading, spacing: 5) {
-                Text("诊断")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Button {
-                        isRunningDiagnostic = true
-                        Task {
-                            diagnosticMessage = await model.loadLocalSessionDiagnostic()
-                            isRunningDiagnostic = false
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            isShowingSettings = false
                         }
                     } label: {
-                        if isRunningDiagnostic {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Label("读取本地会话快照", systemImage: "stethoscope")
-                        }
-                    }
-                    .disabled(isRunningDiagnostic)
-                    Spacer()
-                }
-                Text("app-server 不可用时的只读诊断：读取 ~/.codex/sessions 中最近的额度快照，不写入历史。")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-            }
-
-            Divider()
-
-            // 刷新间隔
-            VStack(alignment: .leading, spacing: 4) {
-                Text("自动刷新间隔")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                ForEach(RefreshInterval.allCases) { interval in
-                    Button {
-                        model.refreshInterval = interval
-                    } label: {
-                        HStack {
-                            Text(interval.label)
-                                .foregroundStyle(.primary)
-                            Spacer()
-                            if model.refreshInterval == interval {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(.tint)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .padding(.vertical, 5)
-                        .padding(.horizontal, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(model.refreshInterval == interval
-                                      ? Color.primary.opacity(0.06)
-                                      : Color.clear)
-                        )
+                        Image(systemName: "chevron.left")
+                        Text("返回")
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
                     .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    Text("设置")
+                        .font(.headline)
                 }
+
+                // 账号
+                settingsSection(title: "Codex 账号") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            if model.isInspectingInstallations {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Picker("", selection: $model.selectedInstallationID) {
+                                Text("自动选择（优先 ChatGPT）")
+                                    .tag("")
+                                ForEach(model.installations) { installation in
+                                    Text("\(installation.displayName) · \(installation.accountLabel(maskingEmail: model.hideAccountEmail))")
+                                        .tag(installation.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Text("选定后只读取该安装，不会静默切换到其他账号。")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Toggle("隐藏账号邮箱", isOn: $model.hideAccountEmail)
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                    }
+                }
+
+                // 刷新与启动
+                settingsSection(title: "刷新与启动") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("自动刷新间隔")
+                                .font(.caption)
+                            Spacer()
+                            Picker("", selection: $model.refreshInterval) {
+                                ForEach(RefreshInterval.allCases) { interval in
+                                    Text(interval.label).tag(interval)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .fixedSize()
+                        }
+                        Toggle("登录系统后自动启动", isOn: Binding(
+                            get: { model.launchAtLoginEnabled },
+                            set: { model.setLaunchAtLogin($0) }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                        if let error = model.launchAtLoginError {
+                            Text("设置开机启动失败：\(error)")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+
+                // 历史存储
+                settingsSection(title: "额度历史") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("历史数据")
+                                .font(.caption)
+                            Spacer()
+                            Text(model.historyDatabaseSizeText)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("每次实时刷新成功后记录，不自动删除。")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                        Button(role: .destructive) {
+                            isConfirmingHistoryClear = true
+                        } label: {
+                            Text("清空当前账号历史")
+                                .font(.caption)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .disabled(model.currentHistoryAccountKey == nil)
+                    }
+                }
+
+                Text("Codex 额度 v\(Self.appVersion)")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 2)
             }
+        }
+        .frame(maxHeight: 520)
+    }
+
+    private static var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    }
+
+    /// 设置页统一的分节容器：小标题 + 卡片式内容。
+    private func settingsSection<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                content()
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.primary.opacity(0.03))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
+            )
         }
     }
 
@@ -953,34 +916,6 @@ struct PopoverView: View {
             // 不把控件设为默认第一响应者，避免历史窗口出现粗焦点框。
             historyWindow.makeFirstResponder(nil)
         }
-    }
-
-    private func preferenceRow(pref: WindowPreference) -> some View {
-        Button {
-            model.windowPreference = pref
-        } label: {
-            HStack {
-                Text(pref.label)
-                    .foregroundStyle(.primary)
-                Spacer()
-                if model.windowPreference == pref {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(.tint)
-                }
-            }
-            .contentShape(Rectangle())
-            .padding(.vertical, 5)
-            .padding(.horizontal, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(model.windowPreference == pref
-                          ? Color.primary.opacity(0.06)
-                          : Color.clear)
-            )
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .font(.callout)
     }
 
     private static func planDisplayName(planType: String?) -> String {

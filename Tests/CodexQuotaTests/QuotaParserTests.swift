@@ -111,7 +111,7 @@ import Testing
     #expect(snapshot.windows[1].remainingPercent == 95)
 }
 
-@Test func windowPreferenceAutoPicksWeeklyBeforeMonthly() throws {
+@Test func selectWindowPicksWeeklyBeforeMonthly() throws {
     let json = """
     {"id":3,"result":{"rateLimits":{
       "primary":{"usedPercent":10,"windowDurationMins":10080,"resetsAt":1785635488},
@@ -119,16 +119,11 @@ import Testing
     }}}
     """
     let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
-    let auto = AppModel.selectWindow(from: snapshot.windows, preference: .auto)
-    #expect(auto?.kind == .weekly)
-    let weekly = AppModel.selectWindow(from: snapshot.windows, preference: .weekly)
-    #expect(weekly?.kind == .weekly)
-    let monthly = AppModel.selectWindow(from: snapshot.windows, preference: .monthly)
-    #expect(monthly?.kind == .monthly)
+    #expect(AppModel.selectWindow(from: snapshot.windows)?.kind == .weekly)
 }
 
-@Test func windowPreferenceFallsBackWhenRequestedKindMissing() throws {
-    // 只有月窗口，用户偏好周 → 应该回退到月
+@Test func selectWindowFallsBackToMonthlyWhenWeeklyMissing() throws {
+    // 只有月窗口时，自动选择回退到月
     let json = """
     {"id":3,"result":{"rateLimits":{
       "primary":{"usedPercent":20,"windowDurationMins":43200,"resetsAt":1787635488},
@@ -136,8 +131,7 @@ import Testing
     }}}
     """
     let snapshot = try QuotaParser.appServerSnapshot(from: Data(json.utf8))
-    let weekly = AppModel.selectWindow(from: snapshot.windows, preference: .weekly)
-    #expect(weekly?.kind == .monthly)
+    #expect(AppModel.selectWindow(from: snapshot.windows)?.kind == .monthly)
 }
 
 @Test func parseAllWindowsFromByLimitIdMap() throws {

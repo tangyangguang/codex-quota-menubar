@@ -19,15 +19,6 @@ struct QuotaProvider: Sendable {
         return try await fetchFromAppServer()
     }
 
-    /// 引导路径：app-server 不可用时，回退到本地会话最后一次写入的 rate_limits。
-    /// 仅供首次启动 / 设置页诊断使用，不进入定时刷新循环。
-    func fetchFromLocalFallback() throws -> QuotaSnapshot {
-        guard let local = try? fetchFromSessionLogs() else {
-            throw QuotaError.noLocalSnapshot
-        }
-        return local
-    }
-
     /// 设置页按需读取所有安装的账号信息；不影响 30 秒刷新策略。
     func inspectInstallations() async -> [CodexInstallation] {
         let candidates = Self.availableInstallations()
@@ -136,58 +127,6 @@ struct QuotaProvider: Sendable {
         }
     }
 
-    private func fetchFromSessionLogs() throws -> QuotaSnapshot {
-        let root = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/sessions", isDirectory: true)
-        guard let enumerator = FileManager.default.enumerator(
-            at: root,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            throw QuotaError.noLocalSnapshot
-        }
-
-        let cutoff = Date().addingTimeInterval(-30 * 24 * 60 * 60)
-        var files: [(URL, Date)] = []
-        for case let url as URL in enumerator where url.pathExtension == "jsonl" {
-            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true,
-                  let modified = values.contentModificationDate,
-                  modified >= cutoff
-            else { continue }
-            files.append((url, modified))
-        }
-        files.sort { $0.1 > $1.1 }
-
-        var newest: QuotaSnapshot?
-        // 只看最近修改的少量文件，且每个只读尾部少量字节，
-        // 避免在大会话目录（可能数 GB）上产生磁盘 IO 风暴。
-        for (url, _) in files.prefix(40) {
-            guard let data = tail(of: url, maximumBytes: 256_000) else { continue }
-            for line in data.split(separator: 0x0A).reversed() {
-                guard line.contains(Data(#""rate_limits""#.utf8)),
-                      let snapshot = QuotaParser.logSnapshot(from: Data(line))
-                else { continue }
-                if newest == nil || snapshot.observedAt > newest!.observedAt {
-                    newest = snapshot
-                }
-                break
-            }
-        }
-        guard let newest else {
-            throw QuotaError.noLocalSnapshot
-        }
-        return newest
-    }
-
-    private func tail(of url: URL, maximumBytes: Int) -> Data? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        guard let size = try? handle.seekToEnd() else { return nil }
-        let offset = size > UInt64(maximumBytes) ? size - UInt64(maximumBytes) : 0
-        try? handle.seek(toOffset: offset)
-        return try? handle.readToEnd()
-    }
 }
 
 private final class AppServerOperation: @unchecked Sendable {
