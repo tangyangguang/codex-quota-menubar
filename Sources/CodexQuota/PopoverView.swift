@@ -49,10 +49,26 @@ struct PopoverView: View {
         return formatter
     }()
 
-    private func compactAxisLabel(_ date: Date) -> String {
-        model.compactTrendDays == 1
-            ? Self.axisHourFormatter.string(from: date)
-            : Self.axisDayFormatter.string(from: date)
+    private func compactAxisLabel(_ date: Date, span: TimeInterval) -> String {
+        // 格式按实际数据跨度决定，而不是按所选范围：
+        // 数据不足一天（哪怕切到 7D）也用时:分，避免多个刻度落在同一天。
+        span >= 36 * 3600
+            ? Self.axisDayFormatter.string(from: date)
+            : Self.axisHourFormatter.string(from: date)
+    }
+
+    /// 5 个等分刻度（含首尾）：最右标签就是最新数据时间，边缘标签用锚点防溢出。
+    private func compactTickDates(first: Date?, last: Date?) -> [Date] {
+        guard let first, let last, last.timeIntervalSince(first) > 60 else { return [] }
+        let span = last.timeIntervalSince(first)
+        return (0...4).map { first.addingTimeInterval(span * Double($0) / 4) }
+    }
+
+    /// 轴标签文本（9pt 等宽数字，紧凑格式）。
+    private func compactAxisLabelText(_ date: Date, span: TimeInterval) -> some View {
+        Text(compactAxisLabel(date, span: span))
+            .font(.system(size: 9))
+            .monospacedDigit()
     }
 
     /// 浮层趋势图的范围切换：等宽小胶囊，字号与“趋势”标签一致，不抢视觉。
@@ -173,6 +189,9 @@ struct PopoverView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Button("关闭") {
+                        isShowingErrorDetails = false
+                    }
                     Button("复制错误信息") {
                         let pasteboard = NSPasteboard.general
                         pasteboard.clearContents()
@@ -264,10 +283,13 @@ struct PopoverView: View {
                                     .foregroundStyle(.orange)
                                 Text("Codex 服务返回该账号的 OpenAI 登录态已失效，额度可能无法刷新。请在终端运行 codex login 重新登录（ChatGPT 桌面版可打开 ChatGPT 应用重新授权），完成后点击重试。")
                                     .font(.caption)
+                                    .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
                                 HStack {
                                     Spacer()
-                                    Button("知道了", role: .cancel) {}
+                                    Button("知道了") {
+                                        isShowingAuthHelp = false
+                                    }
                                     Button("重新刷新") {
                                         isShowingAuthHelp = false
                                         model.refresh()
@@ -590,6 +612,10 @@ struct PopoverView: View {
                 .controlSize(.small)
             }
             if model.recentHistoryPoints.count >= 2 {
+                let ticks = compactTickDates(
+                    first: model.recentHistoryPoints.first?.observedAt,
+                    last: model.recentHistoryPoints.last?.observedAt
+                )
                 Chart {
                     ForEach(model.recentHistoryPoints) { point in
                         LineMark(
@@ -622,13 +648,22 @@ struct PopoverView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(preset: .aligned, values: .automatic(desiredCount: 5)) { value in
-                        AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                        if let date = value.as(Date.self) {
-                            AxisValueLabel {
-                                Text(compactAxisLabel(date))
-                                    .font(.system(size: 9))
-                                    .monospacedDigit()
+                    if ticks.count == 5 {
+                        let span = ticks[4].timeIntervalSince(ticks[0])
+                        AxisMarks(preset: .aligned, values: Array(ticks[1...3])) { value in
+                            AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel { compactAxisLabelText(date, span: span) }
+                            }
+                        }
+                        AxisMarks(values: [ticks[0]]) { value in
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel(anchor: .topLeading) { compactAxisLabelText(date, span: span) }
+                            }
+                        }
+                        AxisMarks(values: [ticks[4]]) { value in
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel(anchor: .topTrailing) { compactAxisLabelText(date, span: span) }
                             }
                         }
                     }
@@ -671,6 +706,10 @@ struct PopoverView: View {
                 .controlSize(.small)
             }
             if numericPoints.count >= 2 {
+                let ticks = compactTickDates(
+                    first: numericPoints.first?.observedAt,
+                    last: numericPoints.last?.observedAt
+                )
                 Chart {
                     ForEach(numericPoints) { point in
                         if let balance = point.numericBalance {
@@ -707,13 +746,22 @@ struct PopoverView: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(preset: .aligned, values: .automatic(desiredCount: 5)) { value in
-                        AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                        if let date = value.as(Date.self) {
-                            AxisValueLabel {
-                                Text(compactAxisLabel(date))
-                                    .font(.system(size: 9))
-                                    .monospacedDigit()
+                    if ticks.count == 5 {
+                        let span = ticks[4].timeIntervalSince(ticks[0])
+                        AxisMarks(preset: .aligned, values: Array(ticks[1...3])) { value in
+                            AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel { compactAxisLabelText(date, span: span) }
+                            }
+                        }
+                        AxisMarks(values: [ticks[0]]) { value in
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel(anchor: .topLeading) { compactAxisLabelText(date, span: span) }
+                            }
+                        }
+                        AxisMarks(values: [ticks[4]]) { value in
+                            if let date = value.as(Date.self) {
+                                AxisValueLabel(anchor: .topTrailing) { compactAxisLabelText(date, span: span) }
                             }
                         }
                     }
