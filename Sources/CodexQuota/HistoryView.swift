@@ -190,28 +190,35 @@ struct HistoryView: View {
             .pickerStyle(.segmented)
             .frame(width: dataKind == .windows ? 300 : 210)
 
-            Label("\(coverage.snapshotCount) 次成功刷新", systemImage: "arrow.clockwise")
-            Label(
-                "\(coverage.sampleCount) 条\(dataKind == .windows ? "窗口" : "Credits")记录",
-                systemImage: "list.bullet.rectangle"
-            )
-            if coverage.snapshotCount > 1 {
-                Label(
-                    "最长间隔 \(Self.durationText(coverage.maximumGap))",
-                    systemImage: "timer"
-                )
+            // 统计信息合并为一行，宽度不够时尾部截断，绝不换行把布局顶高。
+            Text(coverageSummary(coverage))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
                 .help("刷新失败、电脑休眠或应用未运行都会形成记录间隔")
-            }
-            Spacer()
+
+            Spacer(minLength: 8)
+
             if section == .trend
                 && (dataKind == .windows ? model.historyChartIsSampled : model.creditsHistoryChartIsSampled) {
                 Text("趋势已抽样 · 原始记录完整")
                     .font(.caption2)
                     .foregroundStyle(.orange)
+                    .lineLimit(1)
             }
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
+    }
+
+    private func coverageSummary(_ coverage: HistoryCoverage) -> String {
+        var parts = [
+            "\(coverage.snapshotCount) 次成功刷新",
+            "\(coverage.sampleCount) 条\(dataKind == .windows ? "窗口" : "Credits")记录"
+        ]
+        if coverage.snapshotCount > 1 {
+            parts.append("最长间隔 \(Self.durationText(coverage.maximumGap))")
+        }
+        return parts.joined(separator: "  ·  ")
     }
 
     @ViewBuilder
@@ -247,8 +254,61 @@ struct HistoryView: View {
             emptyHistory
         } else {
             chart
+            streamLegend
             selectionSummary
         }
+    }
+
+    /// 折线调色板：与 chartForegroundStyleScale 使用同一套颜色，
+    /// 保证图例胶囊圆点和折线颜色严格一致。
+    private static let streamPalette: [Color] = [
+        .blue, .green, .orange, .purple, .pink, .teal, .indigo, .brown, .cyan, .mint
+    ]
+
+    private func streamColor(_ streamID: String) -> Color {
+        guard let index = model.historyStreams.firstIndex(where: { $0.id == streamID }) else {
+            return .accentColor
+        }
+        return Self.streamPalette[index % Self.streamPalette.count]
+    }
+
+    /// 图表下方的图例开关：每条折线都可以单独显示/隐藏；至少保留一条。
+    private var streamLegend: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(model.historyStreams) { stream in
+                    let isVisible = visibleStreamIDs.contains(stream.id)
+                    Button {
+                        if isVisible {
+                            guard visibleStreamIDs.count > 1 else { return }
+                            visibleStreamIDs.remove(stream.id)
+                        } else {
+                            visibleStreamIDs.insert(stream.id)
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(isVisible ? streamColor(stream.id) : Color.secondary.opacity(0.4))
+                                .frame(width: 7, height: 7)
+                            Text(stream.displayName)
+                                .font(.caption2)
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isVisible ? Color.primary : Color.secondary)
+                        .opacity(isVisible ? 1 : 0.55)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.primary.opacity(isVisible ? 0.06 : 0.02)))
+                        .overlay(
+                            Capsule().stroke(Color.primary.opacity(isVisible ? 0.14 : 0.08), lineWidth: 0.5)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .frame(height: 24)
     }
 
     private var chart: some View {
@@ -305,6 +365,10 @@ struct HistoryView: View {
             }
         }
         .chartYScale(domain: chartYDomain)
+        .chartForegroundStyleScale(
+            domain: model.historyStreams.map(\.displayName),
+            range: model.historyStreams.map { streamColor($0.id) }
+        )
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 5)) { value in
                 AxisGridLine().foregroundStyle(.secondary.opacity(0.22))
@@ -350,30 +414,10 @@ struct HistoryView: View {
         .frame(minHeight: 300)
         .help("移动指针查看最接近该时刻的原始记录")
         .safeAreaInset(edge: .top, alignment: .trailing) {
-            HStack(spacing: 8) {
-                Toggle(isOn: $focusesYAxis) {
-                    Label("聚焦变化", systemImage: "arrow.up.left.and.arrow.down.right")
-                }
-                .toggleStyle(.button)
-                Menu {
-                    ForEach(model.historyStreams) { stream in
-                        Button {
-                            if visibleStreamIDs.contains(stream.id) {
-                                visibleStreamIDs.remove(stream.id)
-                            } else {
-                                visibleStreamIDs.insert(stream.id)
-                            }
-                        } label: {
-                            Label(
-                                stream.displayName,
-                                systemImage: visibleStreamIDs.contains(stream.id) ? "checkmark" : "circle"
-                            )
-                        }
-                    }
-                } label: {
-                    Label("窗口", systemImage: "line.3.horizontal.decrease.circle")
-                }
+            Toggle(isOn: $focusesYAxis) {
+                Label("聚焦变化", systemImage: "arrow.up.left.and.arrow.down.right")
             }
+            .toggleStyle(.button)
             .controlSize(.small)
         }
     }
@@ -394,31 +438,31 @@ struct HistoryView: View {
         .shadow(radius: 2, y: 1)
     }
 
-    @ViewBuilder
+    /// 悬停说明栏：固定高度、背景常驻，鼠标进出只替换文字内容，
+    /// 不再因“提示/数值”两种内容高度不同而把图表顶得上下跳动。
     private var selectionSummary: some View {
-        if selectedPoints.isEmpty {
-            HStack {
-                Text("每个小圆点代表一条原始刷新记录；移动指针可查看具体数值。")
-                Spacer()
-                Text("绿色区间表示相邻两次刷新之间观察到重置或额度回升。")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-        } else {
-            HStack(spacing: 14) {
+        HStack(spacing: 12) {
+            if selectedPoints.isEmpty {
+                Text("小圆点是原始刷新记录；移动指针查看数值，绿色区间为观察到的重置或额度回升。")
+                    .foregroundStyle(.secondary)
+            } else {
                 Text(selectedDate ?? .now, format: .dateTime.month().day().hour().minute().second())
-                    .font(.caption.monospacedDigit())
+                    .monospacedDigit()
                     .foregroundStyle(.secondary)
                 ForEach(selectedPoints) { point in
                     Text("\(streamName(point.streamID)) \(QuotaSnapshot.format(percent: point.remainingPercent))%")
-                        .font(.caption.weight(.medium).monospacedDigit())
+                        .fontWeight(.medium)
+                        .monospacedDigit()
                 }
             }
-            .lineLimit(1)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+            Spacer(minLength: 0)
         }
+        .font(.caption)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(height: 30)
+        .padding(.horizontal, 10)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
     }
 
     private var creditsNumericPoints: [CreditsHistoryPoint] {
@@ -497,26 +541,32 @@ struct HistoryView: View {
             .chartXSelection(value: $selectedCreditsDate)
             .frame(minHeight: 340)
             .help("移动指针查看最接近该时刻的 Credits balance")
-            if let point = selectedCreditsPoint, let balance = point.numericBalance {
-                HStack(spacing: 12) {
+            // 与额度窗口趋势一致：说明栏固定高度，悬停只换文字，不跳动。
+            HStack(spacing: 12) {
+                if let point = selectedCreditsPoint, let balance = point.numericBalance {
                     Text(Self.timestampFormatter.string(from: point.observedAt))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                     Text("\(QuotaSnapshot.format(percent: balance)) Credits")
                         .fontWeight(.semibold)
                         .monospacedDigit()
-                    Spacer()
+                    Spacer(minLength: 0)
                     Text("数值来自服务端 Credits.balance，不代表特定货币")
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                } else {
+                    Text("移动指针查看具体数值；趋势会按显示范围抽样，原始记录保持完整。")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                 }
-                .font(.caption)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
-            } else {
-                Text("移动指针查看具体数值；趋势会按显示范围抽样，原始记录保持完整。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
+            .font(.caption)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(height: 30)
+            .padding(.horizontal, 10)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
         }
     }
 
