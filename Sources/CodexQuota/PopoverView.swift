@@ -11,6 +11,7 @@ struct PopoverView: View {
     @State private var diagnosticMessage: String?
     @State private var isRunningDiagnostic = false
     @State private var isShowingErrorDetails = false
+    @State private var isShowingAuthHelp = false
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -32,6 +33,27 @@ struct PopoverView: View {
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
+
+    /// 趋势 X 轴标签：固定紧凑数字格式，不随系统语言变长（避免“8月27日”重叠）。
+    private static let axisHourFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static let axisDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "M/d"
+        return formatter
+    }()
+
+    private func compactAxisLabel(_ date: Date) -> String {
+        model.compactTrendDays == 1
+            ? Self.axisHourFormatter.string(from: date)
+            : Self.axisDayFormatter.string(from: date)
+    }
 
     /// 浮层趋势图的范围切换：等宽小胶囊，字号与“趋势”标签一致，不抢视觉。
     private var compactRangePicker: some View {
@@ -225,10 +247,36 @@ struct PopoverView: View {
                     }
                     Spacer(minLength: 0)
                     if installation.requiresOpenaiAuth {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.orange)
-                            .help("账号需要重新走 OpenAI 认证")
+                        Button {
+                            isShowingAuthHelp = true
+                        } label: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .help("账号需要重新认证，点击查看处理方法")
+                        .popover(isPresented: $isShowingAuthHelp) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Label("账号需要重新认证", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.headline)
+                                    .foregroundStyle(.orange)
+                                Text("Codex 服务返回该账号的 OpenAI 登录态已失效，额度可能无法刷新。请在终端运行 codex login 重新登录（ChatGPT 桌面版可打开 ChatGPT 应用重新授权），完成后点击重试。")
+                                    .font(.caption)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack {
+                                    Spacer()
+                                    Button("知道了", role: .cancel) {}
+                                    Button("重新刷新") {
+                                        isShowingAuthHelp = false
+                                        model.refresh()
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .frame(width: 320)
+                        }
                     }
                 }
                 // 第 2 行：数据源与刷新状态；失败时可点击重试。
@@ -576,9 +624,13 @@ struct PopoverView: View {
                 .chartXAxis {
                     AxisMarks(preset: .aligned, values: .automatic(desiredCount: 5)) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                        AxisValueLabel(format: model.compactTrendDays == 1
-                            ? .dateTime.hour().minute()
-                            : .dateTime.month().day())
+                        if let date = value.as(Date.self) {
+                            AxisValueLabel {
+                                Text(compactAxisLabel(date))
+                                    .font(.system(size: 9))
+                                    .monospacedDigit()
+                            }
+                        }
                     }
                 }
                 .chartXSelection(value: $compactSelectedDate)
@@ -657,9 +709,13 @@ struct PopoverView: View {
                 .chartXAxis {
                     AxisMarks(preset: .aligned, values: .automatic(desiredCount: 5)) { value in
                         AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                        AxisValueLabel(format: model.compactTrendDays == 1
-                            ? .dateTime.hour().minute()
-                            : .dateTime.month().day())
+                        if let date = value.as(Date.self) {
+                            AxisValueLabel {
+                                Text(compactAxisLabel(date))
+                                    .font(.system(size: 9))
+                                    .monospacedDigit()
+                            }
+                        }
                     }
                 }
                 .chartXSelection(value: $compactSelectedDate)
