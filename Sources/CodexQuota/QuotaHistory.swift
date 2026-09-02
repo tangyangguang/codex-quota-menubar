@@ -16,21 +16,6 @@ struct HistoryStream: Identifiable, Equatable, Sendable {
     }
 }
 
-enum RawHistoryFilter: Hashable, Sendable {
-    case all
-    case kind(RateWindowKind)
-    case streamName(String)
-
-    func includes(streamID: String, streamsByID: [String: HistoryStream]) -> Bool {
-        guard let stream = streamsByID[streamID] else { return self == .all }
-        switch self {
-        case .all: return true
-        case .kind(let kind): return stream.kind == kind
-        case .streamName(let name): return stream.displayName == name
-        }
-    }
-}
-
 enum HistoryChartScale {
     static func domain(values: [Double], focused: Bool) -> ClosedRange<Double> {
         guard focused, let minimum = values.min(), let maximum = values.max() else { return 0...100 }

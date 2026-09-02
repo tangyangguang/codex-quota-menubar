@@ -26,7 +26,6 @@ struct HistoryView: View {
     @State private var visibleStreamIDs: Set<String> = []
     @State private var selectedDate: Date?
     @State private var focusesYAxis = true
-    @State private var rawFilter: RawHistoryFilter = .all
     @State private var isLoadingMoreRaw = false
     @State private var isLoadingMoreCreditsRaw = false
     @State private var selectedCreditsDate: Date?
@@ -117,20 +116,13 @@ struct HistoryView: View {
         streamsByID.mapValues(\.displayName)
     }
 
+    /// 原始记录按与趋势图相同的多选窗口集合筛选。
     private var filteredRawSamples: [RawHistorySample] {
-        model.historyRawSamples.filter {
-            rawFilter.includes(streamID: $0.streamID, streamsByID: streamsByID)
-        }
+        model.historyRawSamples.filter { visibleStreamIDs.contains($0.streamID) }
     }
 
-    private var availableRawKinds: [RateWindowKind] {
-        [.short, .weekly, .monthly, .other].filter { kind in
-            model.historyStreams.contains { $0.kind == kind }
-        }
-    }
-
-    private var availableRawStreamNames: [String] {
-        Array(Set(model.historyStreams.map(\.displayName))).sorted()
+    private var filteredResetObservations: [ResetObservation] {
+        model.historyResetObservations.filter { visibleStreamIDs.contains($0.streamID) }
     }
 
     private func chartXAxisDates(for points: [HistoryPoint]) -> [Date] {
@@ -180,21 +172,14 @@ struct HistoryView: View {
             await model.loadHistory(range: range)
         }
         .onChange(of: model.historyStreams.map(\.id), initial: true) { _, ids in
+            // 可见窗口集合在三个页签（趋势/重置/原始记录）间共享：
+            // 新窗口默认全选；已消失的窗口从集合中移除。
             let available = Set(ids)
-            if visibleStreamIDs.isEmpty || !visibleStreamIDs.isSubset(of: available) {
+            if visibleStreamIDs.isEmpty {
                 visibleStreamIDs = available
-            }
-            if !available.isEmpty {
-                switch rawFilter {
-                case .all:
-                    break
-                case .kind(let kind) where availableRawKinds.contains(kind):
-                    break
-                case .streamName(let name) where availableRawStreamNames.contains(name):
-                    break
-                default:
-                    rawFilter = .all
-                }
+            } else {
+                visibleStreamIDs = visibleStreamIDs.intersection(available)
+                if visibleStreamIDs.isEmpty { visibleStreamIDs = available }
             }
         }
         .onChange(of: model.historyNavigationRevision, initial: true) { _, _ in
@@ -321,7 +306,7 @@ struct HistoryView: View {
             // 数值颜色与折线一致，视线不用离开图表即可对应。
             hoverInfoBar(groups: groups, names: names)
             chart(points: points, groups: groups, names: names)
-            streamLegend
+            streamLegend(showsFocusToggle: true)
         }
     }
 
@@ -380,41 +365,63 @@ struct HistoryView: View {
         return Self.streamPalette[index % Self.streamPalette.count]
     }
 
-    /// 图表下方的图例开关：每条折线都可以单独显示/隐藏；至少保留一条。
-    private var streamLegend: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(orderedStreams) { stream in
-                    let isVisible = visibleStreamIDs.contains(stream.id)
-                    Button {
-                        if isVisible {
-                            guard visibleStreamIDs.count > 1 else { return }
-                            visibleStreamIDs.remove(stream.id)
-                        } else {
-                            visibleStreamIDs.insert(stream.id)
+    /// 窗口多选胶囊行：趋势/重置事件/原始记录三个页签共享同一组筛选状态。
+    private func streamLegend(showsFocusToggle: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(orderedStreams) { stream in
+                        let isVisible = visibleStreamIDs.contains(stream.id)
+                        Button {
+                            if isVisible {
+                                guard visibleStreamIDs.count > 1 else { return }
+                                visibleStreamIDs.remove(stream.id)
+                            } else {
+                                visibleStreamIDs.insert(stream.id)
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(isVisible ? streamColor(stream.id) : Color.secondary.opacity(0.4))
+                                    .frame(width: 7, height: 7)
+                                Text(stream.displayName)
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isVisible ? Color.primary : Color.secondary)
+                            .opacity(isVisible ? 1 : 0.55)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.primary.opacity(isVisible ? 0.06 : 0.02)))
+                            .overlay(
+                                Capsule().stroke(Color.primary.opacity(isVisible ? 0.14 : 0.08), lineWidth: 0.5)
+                            )
                         }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(isVisible ? streamColor(stream.id) : Color.secondary.opacity(0.4))
-                                .frame(width: 7, height: 7)
-                            Text(stream.displayName)
-                                .font(.caption2)
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(isVisible ? Color.primary : Color.secondary)
-                        .opacity(isVisible ? 1 : 0.55)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.primary.opacity(isVisible ? 0.06 : 0.02)))
-                        .overlay(
-                            Capsule().stroke(Color.primary.opacity(isVisible ? 0.14 : 0.08), lineWidth: 0.5)
-                        )
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 2)
             }
-            .padding(.horizontal, 2)
+            if showsFocusToggle {
+                Button {
+                    focusesYAxis.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        Text("聚焦变化")
+                            .font(.caption2)
+                    }
+                    .foregroundStyle(focusesYAxis ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(focusesYAxis ? 0.06 : 0.02)))
+                    .overlay(
+                        Capsule().stroke(Color.primary.opacity(focusesYAxis ? 0.14 : 0.08), lineWidth: 0.5)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("开启时纵轴按当前数据范围聚焦，便于观察小幅波动；关闭时固定显示 0–100%")
+            }
         }
         .frame(height: 24)
     }
@@ -448,7 +455,7 @@ struct HistoryView: View {
                     .opacity(0.45)
                 }
             }
-            ForEach(model.historyResetObservations) { observation in
+            ForEach(model.historyResetObservations.filter { visibleStreamIDs.contains($0.streamID) }) { observation in
                 RectangleMark(
                     xStart: .value("观察开始", observation.intervalStart),
                     xEnd: .value("观察结束", observation.intervalEnd),
@@ -465,19 +472,9 @@ struct HistoryView: View {
                 .foregroundStyle(.green.opacity(0.65))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
             }
-            if let selectedDate {
-                RuleMark(x: .value("选择", selectedDate))
-                    .foregroundStyle(.secondary)
-                    .lineStyle(StrokeStyle(lineWidth: 1))
-                ForEach(highlights) { point in
-                    PointMark(
-                        x: .value("选中时间", point.observedAt),
-                        y: .value("选中额度", point.remainingPercent)
-                    )
-                    .foregroundStyle(by: .value("配额", name(point.streamID)))
-                    .symbolSize(45)
-                }
-            }
+            // 注意：悬停竖线和高亮点不放在 Chart 内容里——否则鼠标每移动一帧，
+            // Swift Charts 都要带着全部折线重新布局；放在 chartOverlay 覆盖层后，
+            // 主图表内容与选中状态无关，可被缓存跳过，覆盖层只有 1 根线和几个圆点。
         }
         .chartYScale(domain: yDomain)
         // 隐藏 Charts 自动图例：下方彩色胶囊是可点击的显隐开关，保留它即可。
@@ -507,15 +504,32 @@ struct HistoryView: View {
         .chartYAxisLabel("剩余百分比", position: .leading, alignment: .center)
         .chartXAxisLabel("时间", position: .bottom, alignment: .center)
         .chartXSelection(value: $selectedDate)
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let selectedDate,
+                   let plot = proxy.plotFrame.map({ geometry[$0] }),
+                   let x = proxy.position(forX: selectedDate) {
+                    let lineX = plot.minX + x
+                    Rectangle()
+                        .fill(Color.secondary)
+                        .frame(width: 1, height: plot.height)
+                        .position(x: lineX, y: plot.midY)
+                    ForEach(highlights) { point in
+                        if let px = proxy.position(forX: point.observedAt),
+                           let py = proxy.position(forY: point.remainingPercent) {
+                            Circle()
+                                .fill(streamColor(point.streamID))
+                                .frame(width: 9, height: 9)
+                                .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                                .position(x: plot.minX + px, y: plot.minY + py)
+                        }
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
         .frame(minHeight: 300)
         .help("移动指针查看最接近该时刻的原始记录")
-        .safeAreaInset(edge: .top, alignment: .trailing) {
-            Toggle(isOn: $focusesYAxis) {
-                Label("聚焦变化", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
-            .toggleStyle(.button)
-            .controlSize(.small)
-        }
     }
 
 
@@ -576,6 +590,7 @@ struct HistoryView: View {
                 RoundedRectangle(cornerRadius: 7)
                     .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
             )
+            // 悬停竖线和高亮点放在覆盖层：主图内容不随鼠标移动重布局。
             Chart {
                 ForEach(points) { point in
                     if let balance = point.numericBalance {
@@ -586,16 +601,6 @@ struct HistoryView: View {
                         .interpolationMethod(.stepEnd)
                         .foregroundStyle(.tint)
                     }
-                }
-                if let point = selected, let balance = point.numericBalance {
-                    RuleMark(x: .value("选择", point.observedAt))
-                        .foregroundStyle(.secondary)
-                    PointMark(
-                        x: .value("选中时间", point.observedAt),
-                        y: .value("选中 Credits", balance)
-                    )
-                    .symbolSize(45)
-                    .foregroundStyle(.tint)
                 }
             }
             .chartLegend(.hidden)
@@ -621,6 +626,26 @@ struct HistoryView: View {
             .chartYAxisLabel("Credits", position: .leading, alignment: .center)
             .chartXAxisLabel("时间", position: .bottom, alignment: .center)
             .chartXSelection(value: $selectedCreditsDate)
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    if let point = selected,
+                       let balance = point.numericBalance,
+                       let plot = proxy.plotFrame.map({ geometry[$0] }),
+                       let x = proxy.position(forX: point.observedAt),
+                       let y = proxy.position(forY: balance) {
+                        Rectangle()
+                            .fill(Color.secondary)
+                            .frame(width: 1, height: plot.height)
+                            .position(x: plot.minX + x, y: plot.midY)
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                            .position(x: plot.minX + x, y: plot.minY + y)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
             .frame(minHeight: 340)
             .help("移动指针查看最接近该时刻的 Credits balance")
         }
@@ -710,13 +735,28 @@ struct HistoryView: View {
                 description: Text("只有相邻原始记录出现额度回升，或重置周期发生窗口量级的切换，才会记录事件。滚动的预计重置时间不会被误判。")
             )
         } else {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    ForEach(model.historyResetObservations) { observation in
-                        resetCard(observation)
+            VStack(alignment: .leading, spacing: 10) {
+                // 与趋势图相同的多选胶囊：点击即可只看某几个窗口的重置事件。
+                streamLegend()
+                if filteredResetObservations.isEmpty {
+                    ContentUnavailableView(
+                        "当前筛选下没有重置事件",
+                        systemImage: "line.3.horizontal.decrease.circle",
+                        description: Text("点击上方胶囊选择要显示的额度窗口，至少保留一个。")
+                    )
+                } else {
+                    Text("显示 \(filteredResetObservations.count) / \(model.historyResetObservations.count) 个事件")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(filteredResetObservations) { observation in
+                                resetCard(observation)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
-                .padding(.vertical, 2)
             }
         }
     }
@@ -769,31 +809,11 @@ struct HistoryView: View {
                 Text("每一行都是一次成功刷新中的一个额度窗口；同一记录时间出现多行是正常的。失败、休眠和应用未运行期间没有额度样本。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                HStack(spacing: 10) {
-                    Picker("筛选", selection: $rawFilter) {
-                        Text("全部窗口").tag(RawHistoryFilter.all)
-                        Section("按周期") {
-                            ForEach(availableRawKinds, id: \.self) { kind in
-                                Text(Self.rawKindFilterName(kind)).tag(RawHistoryFilter.kind(kind))
-                            }
-                        }
-                        Section("按具体额度") {
-                            ForEach(availableRawStreamNames, id: \.self) { name in
-                                Text(name).tag(RawHistoryFilter.streamName(name))
-                            }
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .frame(width: 280, alignment: .leading)
-                    if rawFilter != .all {
-                        Button("清除筛选") { rawFilter = .all }
-                            .buttonStyle(.link)
-                    }
-                    Spacer()
-                    Text("显示 \(filteredRawSamples.count) 条")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                // 与趋势图相同的多选胶囊：点击即可只看某几个窗口的原始记录。
+                streamLegend()
+                Text("当前显示 \(filteredRawSamples.count) 条")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Table(filteredRawSamples) {
                     TableColumn("记录时间") { sample in
                         Text(Self.timestampFormatter.string(from: sample.observedAt))
@@ -822,9 +842,7 @@ struct HistoryView: View {
                 }
                 .frame(minHeight: 300)
                 HStack {
-                    Text(rawFilter == .all
-                        ? "已载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条"
-                        : "当前已载入范围显示 \(filteredRawSamples.count) 条 · 共载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条")
+                    Text("已载入 \(model.historyRawSamples.count) / \(model.historyCoverage.sampleCount) 条（筛选后 \(filteredRawSamples.count) 条）")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -859,15 +877,6 @@ struct HistoryView: View {
 
     private func streamName(_ streamID: String) -> String {
         streamNames[streamID] ?? streamID
-    }
-
-    private static func rawKindFilterName(_ kind: RateWindowKind) -> String {
-        switch kind {
-        case .short: return "全部短周期窗口"
-        case .weekly: return "全部周窗口"
-        case .monthly: return "全部月窗口"
-        case .other: return "全部其他周期窗口"
-        }
     }
 
     private static func creditsDomain(_ values: [Double]) -> ClosedRange<Double> {
