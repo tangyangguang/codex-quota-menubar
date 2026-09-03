@@ -105,11 +105,10 @@ struct PopoverView: View {
         }
     }
 
-    /// 错误详情弹窗：完整信息可选择，右上角一键复制；按错误类型给不同建议，
-    /// 网络错误不建议重新登录，认证错误才提供终端重登。
+    /// 错误详情弹窗：建议说明 + 网络诊断（测试连接）+ 原始错误；
+    /// 按钮按甄别后的错误类型给（网络问题不诱导登录）。
     @ViewBuilder
     private func errorDetailsContent(_ error: String) -> some View {
-        let kind = QuotaError.classify(message: error)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("刷新错误详情", systemImage: "exclamationmark.triangle.fill")
@@ -128,17 +127,49 @@ struct PopoverView: View {
                 .foregroundStyle(.secondary)
                 .help("复制错误信息")
             }
-            Text(guidance(for: kind))
+
+            Text(guidanceText())
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                Text(error)
-                    .font(.caption)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+            // 网络诊断
+            HStack {
+                Button {
+                    model.testConnection()
+                } label: {
+                    if model.isRunningConnectionTest {
+                        ProgressView().controlSize(.small)
+                        Text("正在检测…")
+                    } else {
+                        Label("测试连接", systemImage: "network")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(model.isRunningConnectionTest)
+                Spacer()
             }
-            .frame(height: 110)
+
+            if let report = model.connectionReport {
+                connectionReportView(report)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("原始错误")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                ScrollView {
+                    Text(error)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 64)
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+            }
+
             HStack {
                 Spacer()
                 Button("关闭") {
@@ -148,7 +179,7 @@ struct PopoverView: View {
                     isShowingErrorDetails = false
                     model.refresh()
                 }
-                if kind == .auth {
+                if model.errorKind == .auth {
                     Button("在终端重新登录") {
                         isShowingErrorDetails = false
                         model.startReauthentication()
@@ -157,26 +188,95 @@ struct PopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 330)
-    }
-
-    private func guidance(for kind: QuotaErrorKind) -> String {
-        switch kind {
-        case .network:
-            return "暂时连不上 OpenAI，通常是网络或代理（VPN）不稳定。请检查网络/代理后点重试，或等下一次自动刷新即可，不需要重新登录。"
-        case .auth:
-            return "Codex 登录态需要刷新。若你在使用代理，请先确认网络能正常访问 OpenAI（auth.openai.com）再操作，否则登录回调也会失败；网络正常后再重新登录。"
-        case .other:
-            return "读取额度失败。可先点重试，或等下一次自动刷新；反复出现时复制错误信息排查。"
+        .frame(width: 360)
+        .onAppear {
+            // 打开详情时自动跑一次诊断，用户立即能看到网络/登录结论；
+            // 每次新错误会重置报告，因此不会复用旧结果。
+            if model.connectionReport == nil && !model.isRunningConnectionTest {
+                model.testConnection()
+            }
         }
     }
 
-    /// 状态行上的简洁错误原因：按类型给出短语，去掉固定前缀，单行截断不撑高。
-    private func shortError(_ message: String) -> String {
-        switch QuotaError.classify(message: message) {
+    @ViewBuilder
+    private func connectionReportView(_ report: ConnectionReport) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(report.proxyDescription)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            ForEach(report.endpoints) { endpoint in
+                HStack(spacing: 6) {
+                    Text(endpoint.name)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if endpoint.direct {
+                        Text("直连")
+                            .font(.system(size: 8))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                    endpointStatus(endpoint.status)
+                }
+            }
+            HStack(spacing: 6) {
+                Text("Codex 登录")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(report.codexLoginStatus)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(report.codexLoginStatus == "未登录" ? .orange : .secondary)
+            }
+            Divider()
+            Text(report.conclusion)
+                .font(.caption2)
+                .foregroundStyle(verdictColor(report.verdict))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.03)))
+    }
+
+    @ViewBuilder
+    private func endpointStatus(_ status: EndpointProbe.Status) -> some View {
+        switch status {
+        case .testing:
+            ProgressView().controlSize(.mini)
+        case .reachable(let detail):
+            Text(detail)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.green)
+        case .unreachable(let detail):
+            Text(detail)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.orange)
+        }
+    }
+
+    private func verdictColor(_ verdict: ConnectionReport.Verdict) -> Color {
+        verdict == .ok ? .secondary : .orange
+    }
+
+    /// 状态行上的简洁错误原因：认证错误探测中显中性提示，定值后按类型给短语。
+    private func statusErrorText(_ message: String) -> String {
+        if model.authCheckInProgress { return "读取失败，正在检测网络…" }
+        switch model.errorKind ?? QuotaError.classify(message: message) {
         case .auth: return "登录态失效"
         case .network: return "网络连接失败"
         case .other: return message.replacingOccurrences(of: "读取额度失败：", with: "")
+        }
+    }
+
+    /// 详情弹窗里的建议说明。
+    private func guidanceText() -> String {
+        if model.authCheckInProgress { return "正在检测网络与登录状态，请稍候…" }
+        switch model.errorKind {
+        case .network:
+            return "暂时连不上 OpenAI，通常是网络或代理（VPN）不稳定。可点下方“测试连接”确认，或检查代理后重试，不需要重新登录。"
+        case .auth:
+            return "Codex 登录态需要刷新，且已确认 OpenAI 认证服务可达。点“重新登录”会打开终端运行 codex login，按提示在浏览器完成授权。"
+        case .other, nil:
+            return "读取额度失败。可先重试；若反复出现，点“测试连接”诊断网络，或复制原始错误信息排查。"
         }
     }
 
@@ -266,7 +366,8 @@ struct PopoverView: View {
     @ViewBuilder
     private var statusLine: some View {
         if let error = model.errorMessage {
-            // 失败态与成功态同为固定单行：三角+原因整块点击弹详情、右侧重试，不换行不撑高。
+            // 失败态与成功态同为固定单行：三角+原因整块点击弹详情；
+            // 右侧只放最常用动作（认证类给“重新登录”，都给重试），不换行不撑高。
             HStack(spacing: 6) {
                 Button {
                     isShowingErrorDetails = true
@@ -274,7 +375,7 @@ struct PopoverView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.caption2)
-                        Text(shortError(error))
+                        Text(statusErrorText(error))
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -284,21 +385,27 @@ struct PopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .help("点击查看完整错误")
+                .help("点击查看详情与网络诊断")
                 .popover(isPresented: $isShowingErrorDetails) {
                     errorDetailsContent(error)
                 }
                 Spacer(minLength: 0)
-                if let observedAt = model.displaySnapshot?.observedAt {
-                    Text("上次 \(Self.timeFormatter.string(from: observedAt))")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
+                if model.errorKind == .auth {
+                    Button {
+                        model.startReauthentication()
+                    } label: {
+                        Text("重新登录")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .foregroundStyle(.tint)
+                    .help("打开终端运行 codex login")
                 }
                 Button {
                     model.refresh()
                 } label: {
-                    Label("重试", systemImage: "arrow.clockwise")
+                    Image(systemName: "arrow.clockwise")
                         .font(.caption2)
                 }
                 .buttonStyle(.plain)

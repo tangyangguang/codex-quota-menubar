@@ -42,6 +42,14 @@ final class AppModel {
     private(set) var lastReliableSnapshot: QuotaSnapshot?
     private(set) var isRefreshing = false
     private(set) var errorMessage: String?
+    /// 错误归类（决定提示与按钮）。认证错误需后台探测后才定值，探测中为 nil。
+    private(set) var errorKind: QuotaErrorKind?
+    /// 认证错误后正在探测认证服务可达性（区分网络问题与真登录失效）。
+    private(set) var authCheckInProgress = false
+    /// 详情弹窗里的连接诊断报告与运行状态。
+    private(set) var connectionReport: ConnectionReport?
+    private(set) var isRunningConnectionTest = false
+    @ObservationIgnored private var authCheckGeneration = 0
     private(set) var installations: [CodexInstallation]
     private(set) var isInspectingInstallations = false
     private(set) var historyStreams: [HistoryStream] = []
@@ -343,9 +351,11 @@ final class AppModel {
                 // app-server 成功时 isStale==false，此处 errorMessage 一定为 nil。
                 // sessionLog 已不再走这条路径，保留判断仅作防御。
                 errorMessage = value.isStale ? "本地记录已陈旧" : nil
+                errorKind = value.isStale ? .other : nil
+                authCheckInProgress = false
             } catch {
                 guard accountMatches() else { return }
-                errorMessage = error.localizedDescription
+                handleRefreshError(error)
             }
             isRefreshing = false
             endAutomaticRefreshActivity()
@@ -354,6 +364,56 @@ final class AppModel {
                 refresh()
             }
         }
+    }
+
+    /// 刷新失败：记录错误并归类。认证类错误先后台探测认证服务——
+    /// 代理/VPN 连不上 auth.openai.com 时令牌刷新也会报 authentication required，
+    /// 此时应判为网络问题而非登录失效。
+    private func handleRefreshError(_ error: Error) {
+        let message = error.localizedDescription
+        errorMessage = message
+        connectionReport = nil
+        let classified = QuotaError.classify(message: message)
+        guard classified == .auth else {
+            errorKind = classified
+            authCheckInProgress = false
+            return
+        }
+        // 认证错误：探测中先不定类，网络不可达→network，可达→真正需要登录。
+        authCheckInProgress = true
+        errorKind = nil
+        authCheckGeneration += 1
+        let generation = authCheckGeneration
+        Task {
+            let reachable = await ConnectionDiagnostics.authServerReachable()
+            // 探测期间若已刷新成功或开启了新一轮探测，丢弃本次结果。
+            guard generation == self.authCheckGeneration,
+                  self.errorMessage != nil else { return }
+            self.authCheckInProgress = false
+            self.errorKind = reachable ? .auth : .network
+        }
+    }
+
+    /// 详情弹窗里的“测试连接”：完整分层诊断。
+    func testConnection() {
+        guard !isRunningConnectionTest else { return }
+        isRunningConnectionTest = true
+        connectionReport = nil
+        let binary = currentCodexBinary
+        Task {
+            let report = await ConnectionDiagnostics.runFullReport(codexBinary: binary)
+            self.connectionReport = report
+            self.isRunningConnectionTest = false
+        }
+    }
+
+    private var currentCodexBinary: String? {
+        let selected = selectedInstallationID
+        if !selected.isEmpty, FileManager.default.isExecutableFile(atPath: selected) {
+            return selected
+        }
+        if let path = displaySnapshot?.installation?.path, !path.isEmpty { return path }
+        return QuotaProvider.availableInstallations().first?.path
     }
 
     var currentHistoryAccountKey: String? {
