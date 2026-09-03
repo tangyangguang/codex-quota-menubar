@@ -1,5 +1,6 @@
 import Foundation
 import CFNetwork
+import Network
 
 /// 一个端点的探测结果。
 struct EndpointProbe: Equatable, Sendable, Identifiable {
@@ -19,9 +20,13 @@ struct EndpointProbe: Equatable, Sendable, Identifiable {
 
 /// 一条系统代理配置（如 HTTP → 127.0.0.1:7892）。
 struct ProxyEntry: Identifiable, Equatable, Sendable {
-    let label: String   // HTTP / HTTPS / SOCKS
-    let value: String   // host:port
+    let label: String        // HTTP / HTTPS / SOCKS
+    let host: String
+    let port: Int
+    /// 本地代理端口是否有进程监听；nil = 未检测或非本机地址。
+    var portListening: Bool?
     var id: String { label }
+    var value: String { "\(host):\(port)" }
 }
 
 /// 一次完整连接诊断的结果。检测过程中也会以“部分填充”的形式流式回传。
@@ -38,22 +43,26 @@ struct ConnectionReport: Equatable, Sendable {
     enum Verdict: Equatable, Sendable {
         case testing       // 检测中
         case offline       // 本机基础网络不通
-        case proxyBlocked  // 本机有网，但代理无法访问 OpenAI
+        case proxyBlocked  // 本机有网，但代理/节点无法访问目标
         case needsLogin    // 网络正常但未登录
         case ok            // 网络与登录都正常
     }
 }
 
 /// 只读诊断：分层探测网络/代理/OpenAI 可达性与 Codex 登录状态。
-/// 不修改任何状态，供错误详情弹窗和认证错误自动甄别共用。
+/// 不修改任何状态、不使用任何登录凭证，供网络面板和认证错误自动甄别共用。
 ///
-/// 国内用户普遍依赖代理访问 OpenAI，因此诊断分两层：
-/// 1. 国内基线站点**直连**（绕过代理）——判断本机基础网络是否正常；
-/// 2. OpenAI 各域名走**系统代理**——判断代理/节点能否访问 OpenAI。
-/// 两者组合即可区分：断网 / 代理未开或节点失效 / 仅认证域名受限 / 真的需要登录。
+/// 国内用户普遍依赖代理访问 OpenAI，因此诊断分层：
+/// 1. 国内基线站点（百度）**直连**——判断本机基础网络；
+/// 2. 国外对照站点（Google）走**系统代理**——判断代理本身能否访问国外网站；
+/// 3. OpenAI 各域名走**系统代理**——判断节点能否访问 OpenAI；
+/// 4. 本地代理端口 TCP 探测——判断代理客户端是否在运行；
+/// 5. `codex login status`——只读本机登录态。
+/// 组合即可区分：断网 / 代理客户端未开 / 节点失效 / 节点不支持 OpenAI / 未登录。
 enum ConnectionDiagnostics {
-    /// 走系统代理探测的 OpenAI 端点。
+    /// 走系统代理探测的站点：先放一个非 OpenAI 的国外对照（Google），再放 OpenAI。
     static let proxiedEndpoints: [(name: String, url: String)] = [
+        ("Google（国外对照）", "https://www.google.com"),
         ("OpenAI 认证", "https://auth.openai.com"),
         ("OpenAI API", "https://api.openai.com"),
         ("ChatGPT", "https://chatgpt.com")
@@ -71,14 +80,11 @@ enum ConnectionDiagnostics {
         return await [auth, api].contains { $0.0 }
     }
 
-
     /// 检测开始前的骨架报告：结构完整、所有项目为检测中，供 UI 立即渲染。
     static func skeletonReport() -> ConnectionReport {
-        let specs: [(name: String, url: String, direct: Bool)] =
-            baselineEndpoints.map { ($0.name, $0.url, true) } +
-            proxiedEndpoints.map { ($0.name, $0.url, false) }
+        let specs = endpointSpecs()
         return ConnectionReport(
-            proxyEntries: currentProxyEntries(),
+            proxyEntries: currentProxyEntries().map { var e = $0; e.portListening = nil; return e },
             endpoints: specs.map { EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing) },
             codexLoginStatus: "检测中…",
             conclusion: "正在检测网络与代理…",
@@ -87,22 +93,18 @@ enum ConnectionDiagnostics {
         )
     }
 
-    /// 完整诊断：代理信息 + 分层端点探测 + codex 登录状态 + 结论。
+    /// 完整诊断：代理信息 + 端口探测 + 分层端点探测 + codex 登录状态 + 结论。
     /// 每完成一个项目就通过 onUpdate 回传一次部分报告，UI 可逐项填充。
     static func runFullReport(
         codexBinary: String?,
         onUpdate: @escaping @Sendable (ConnectionReport) -> Void = { _ in }
     ) async -> ConnectionReport {
-        let specs: [(name: String, url: String, direct: Bool)] =
-            baselineEndpoints.map { ($0.name, $0.url, true) } +
-            proxiedEndpoints.map { ($0.name, $0.url, false) }
+        let specs = endpointSpecs()
+        var probes = specs.map { EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing) }
+        var proxyEntries = currentProxyEntries()
 
-        var probes = specs.map {
-            EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing)
-        }
-        let proxyEntries = currentProxyEntries()
-
-        func publish(loginStatus: String, complete: Bool, verdict: ConnectionReport.Verdict, conclusion: String) {
+        func publish(loginStatus: String, verdict: ConnectionReport.Verdict,
+                     conclusion: String, complete: Bool) {
             onUpdate(ConnectionReport(
                 proxyEntries: proxyEntries,
                 endpoints: probes,
@@ -113,57 +115,71 @@ enum ConnectionDiagnostics {
             ))
         }
 
-        publish(loginStatus: "检测中…", complete: false, verdict: .testing,
-                conclusion: "正在检测网络与代理…")
+        publish(loginStatus: "检测中…", verdict: .testing,
+                conclusion: "正在检测网络与代理…", complete: false)
 
+        // 端点探测（并发，逐项回传）。
         await withTaskGroup(of: (Int, Bool, String).self) { group in
             for (index, spec) in specs.enumerated() {
                 group.addTask {
                     let start = Date()
                     let (ok, detail) = await probe(spec.url, direct: spec.direct)
                     let elapsed = Date().timeIntervalSince(start)
-                    let text = ok
-                        ? "HTTP \(detail) · \(String(format: "%.1f", elapsed))s"
-                        : detail
+                    let text = ok ? "HTTP \(detail) · \(String(format: "%.1f", elapsed))s" : detail
                     return (index, ok, text)
                 }
             }
             for await (index, ok, text) in group {
                 probes[index].status = ok ? .reachable(text) : .unreachable(text)
-                publish(loginStatus: "检测中…", complete: false, verdict: .testing,
-                        conclusion: "正在检测网络与代理…")
+                publish(loginStatus: "检测中…", verdict: .testing,
+                        conclusion: "正在检测网络与代理…", complete: false)
             }
         }
+
+        // 本地代理端口探测（并发）。
+        for index in proxyEntries.indices {
+            let entry = proxyEntries[index]
+            let listening = await tcpPortOpen(host: entry.host, port: entry.port)
+            proxyEntries[index].portListening = listening
+        }
+        publish(loginStatus: "检测中…", verdict: .testing,
+                conclusion: "正在检查登录状态…", complete: false)
 
         func reachable(_ url: String) -> Bool {
             probes.first { $0.url == url }?.status.isReachable ?? false
         }
         let baselineOK = baselineEndpoints.allSatisfy { reachable($0.url) }
+        let googleOK = reachable("https://www.google.com")
         let authOK = reachable("https://auth.openai.com")
         let apiOK = reachable("https://api.openai.com")
+        let anyProxyPortDown = proxyEntries.contains { $0.portListening == false }
 
         let loginStatus = await codexLoginStatus(binary: codexBinary)
-        publish(loginStatus: loginStatus, complete: false, verdict: .testing,
-                conclusion: "正在汇总检测结果…")
-
         let notLoggedIn = loginStatus == "未登录"
+
         let verdict: ConnectionReport.Verdict
         let conclusion: String
         if !baselineOK {
             verdict = .offline
-            conclusion = "本机基础网络不通（国内站点也无法访问）。请检查 Wi‑Fi/网线或本机网络设置，这不是代理或登录的问题。"
+            conclusion = "本机基础网络不通（百度直连也失败）。请检查 Wi‑Fi/网线或本机网络设置，这不是代理或登录的问题。"
+        } else if !proxyEntries.isEmpty && anyProxyPortDown {
+            verdict = .proxyBlocked
+            conclusion = "已配置系统代理，但本地代理端口没有程序监听——代理客户端（Clash/Surge 等）可能没有运行。请启动代理客户端后重试。"
+        } else if !googleOK {
+            verdict = .proxyBlocked
+            conclusion = "本机网络正常，但代理无法访问国外网站（Google 也不通）。节点可能失效或代理未生效，请切换节点/检查代理，不需要重新登录。"
         } else if !authOK && !apiOK {
             verdict = .proxyBlocked
-            conclusion = "本机网络正常，但无法访问 OpenAI。通常是代理未开启、节点失效或规则未覆盖 OpenAI。请开启代理或切换节点后重试，不需要重新登录。"
+            conclusion = "能访问 Google 等国外网站，但无法访问 OpenAI。当前节点可能不支持 OpenAI 或被限制，请换用支持 OpenAI 的节点，不需要重新登录。"
         } else if !authOK {
             verdict = .proxyBlocked
-            conclusion = "OpenAI API 可达但认证服务（auth.openai.com）不可达，多为代理节点限制了认证域名。请切换节点后重试，暂不需要重新登录。"
+            conclusion = "OpenAI API 可达但认证服务（auth.openai.com）不可达，多为节点限制了认证域名，请切换节点后重试。"
         } else if notLoggedIn {
             verdict = .needsLogin
             conclusion = "网络正常，但 Codex 当前未登录。请点“重新登录”，在浏览器完成授权。"
         } else {
             verdict = .ok
-            conclusion = "网络与登录状态均正常，错误可能来自 OpenAI 服务端或 Codex 本身，请复制原始错误信息进一步排查。"
+            conclusion = "网络与登录状态均正常。若仍刷新失败，错误可能来自 OpenAI 服务端或 Codex 本身，请复制原始错误信息进一步排查。"
         }
 
         let final = ConnectionReport(
@@ -178,7 +194,12 @@ enum ConnectionDiagnostics {
         return final
     }
 
-    // MARK: - 代理信息
+    private static func endpointSpecs() -> [(name: String, url: String, direct: Bool)] {
+        baselineEndpoints.map { ($0.name, $0.url, true) }
+            + proxiedEndpoints.map { ($0.name, $0.url, false) }
+    }
+
+    // MARK: - 系统代理
 
     /// 读取系统代理配置，按协议拆成结构化条目（同步、即时，检测开始前即可显示）。
     private static func currentProxyEntries() -> [ProxyEntry] {
@@ -187,21 +208,55 @@ enum ConnectionDiagnostics {
             return []
         }
         var entries: [ProxyEntry] = []
-        if let host = settings["HTTPProxy"] as? String, let port = settings["HTTPPort"] {
-            entries.append(ProxyEntry(label: "HTTP", value: "\(host):\(port)"))
+        func add(_ label: String, _ hostKey: String, _ portKey: String) {
+            if let host = settings[hostKey] as? String,
+               let port = settings[portKey] as? Int,
+               !host.isEmpty {
+                entries.append(ProxyEntry(label: label, host: host, port: port, portListening: nil))
+            }
         }
-        if let host = settings["HTTPSProxy"] as? String, let port = settings["HTTPSPort"] {
-            entries.append(ProxyEntry(label: "HTTPS", value: "\(host):\(port)"))
-        }
-        if let host = settings["SOCKSProxy"] as? String, let port = settings["SOCKSPort"] {
-            entries.append(ProxyEntry(label: "SOCKS", value: "\(host):\(port)"))
-        }
+        add("HTTP", "HTTPProxy", "HTTPPort")
+        add("HTTPS", "HTTPSProxy", "HTTPSPort")
+        add("SOCKS", "SOCKSProxy", "SOCKSPort")
         return entries
+    }
+
+    // MARK: - 本地代理端口 TCP 探测
+
+    private static func tcpPortOpen(host: String, port: Int, timeout: TimeInterval = 2) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+                continuation.resume(returning: false); return
+            }
+            let connection = NWConnection(
+                host: NWEndpoint.Host(host),
+                port: nwPort,
+                using: .tcp
+            )
+            let box = TcpResultBox(continuation: continuation)
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    box.resume(true)
+                    connection.cancel()
+                case .failed, .cancelled:
+                    box.resume(false)
+                    connection.cancel()
+                default:
+                    break
+                }
+            }
+            connection.start(queue: .global(qos: .userInitiated))
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                box.resume(false)
+                connection.cancel()
+            }
+        }
     }
 
     // MARK: - 端点探测
 
-    /// direct=true 时绕过代理直连（用于基线）；false 时遵守系统代理（OpenAI 域名）。
+    /// direct=true 时绕过代理直连（用于基线）；false 时遵守系统代理。
     private static func probe(_ urlString: String, direct: Bool) async -> (Bool, String) {
         guard let url = URL(string: urlString) else { return (false, "URL 无效") }
         let configuration = URLSessionConfiguration.ephemeral
@@ -270,7 +325,7 @@ enum ConnectionDiagnostics {
         }
     }
 
-    // MARK: - Codex 登录状态
+    // MARK: - Codex 登录状态（本地只读，不发起网络请求）
 
     private static func codexLoginStatus(binary: String?) async -> String {
         guard let binary, !binary.isEmpty,
@@ -312,10 +367,9 @@ enum ConnectionDiagnostics {
             process.standardError = Pipe()
             let box = ProcessResultBox(continuation: continuation)
 
-            process.terminationHandler = { proc in
+            process.terminationHandler = { _ in
                 let data = outPipe.fileHandleForReading.readDataToEndOfFile()
                 box.resume(.success(String(decoding: data, as: UTF8.self)))
-                _ = proc
             }
 
             do {
@@ -328,6 +382,25 @@ enum ConnectionDiagnostics {
                 if process.isRunning { process.terminate() }
             }
         }
+    }
+}
+
+/// TCP 探测结果只回调一次的线程安全包装。
+private final class TcpResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private let continuation: CheckedContinuation<Bool, Never>
+
+    init(continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return }
+        finished = true
+        continuation.resume(returning: value)
     }
 }
 

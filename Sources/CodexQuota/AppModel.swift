@@ -51,6 +51,9 @@ final class AppModel {
     /// 详情弹窗里的连接诊断报告与运行状态。
     private(set) var connectionReport: ConnectionReport?
     private(set) var isRunningConnectionTest = false
+    /// 网络是否可达 OpenAI：由每次刷新结果与诊断结论驱动，供底部圆点显示。
+    /// nil = 还未知（启动首轮刷新前，灰色）；true/false = 绿/橙。
+    private(set) var networkReachable: Bool?
     @ObservationIgnored private var authCheckGeneration = 0
     private(set) var installations: [CodexInstallation]
     private(set) var isInspectingInstallations = false
@@ -355,6 +358,10 @@ final class AppModel {
                 errorMessage = value.isStale ? "本地记录已陈旧" : nil
                 errorKind = value.isStale ? .other : nil
                 authCheckInProgress = false
+                // app-server 成功即证明网络可达 OpenAI。
+                if value.source == .appServer {
+                    networkReachable = true
+                }
             } catch {
                 guard accountMatches() else { return }
                 handleRefreshError(error)
@@ -379,6 +386,8 @@ final class AppModel {
         guard classified == .auth else {
             errorKind = classified
             authCheckInProgress = false
+            // 网络类错误立即标记不可达；其他错误不改网络状态。
+            if classified == .network { networkReachable = false }
             return
         }
         // 认证错误：探测中先不定类，网络不可达→network，可达→真正需要登录。
@@ -393,6 +402,8 @@ final class AppModel {
                   self.errorMessage != nil else { return }
             self.authCheckInProgress = false
             self.errorKind = reachable ? .auth : .network
+            // 认证错误下：认证服务可达说明网络正常（只是登录态问题），不可达则是网络问题。
+            self.networkReachable = reachable
         }
     }
 
@@ -403,12 +414,21 @@ final class AppModel {
         connectionReport = ConnectionDiagnostics.skeletonReport()
         let binary = currentCodexBinary
         Task {
-            _ = await ConnectionDiagnostics.runFullReport(codexBinary: binary) { partial in
+            let final = await ConnectionDiagnostics.runFullReport(codexBinary: binary) { partial in
                 Task { @MainActor in
                     self.connectionReport = partial
                 }
             }
             self.isRunningConnectionTest = false
+            // 诊断结论同步网络可达状态（未登录不算网络问题）。
+            switch final.verdict {
+            case .ok, .needsLogin:
+                self.networkReachable = true
+            case .offline, .proxyBlocked:
+                self.networkReachable = false
+            case .testing:
+                break
+            }
         }
     }
 

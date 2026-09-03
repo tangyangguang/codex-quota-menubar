@@ -52,6 +52,7 @@ struct NetworkPanel: View {
                                 .foregroundStyle(.primary)
                                 .textSelection(.enabled)
                             Spacer()
+                            proxyPortStatus(entry, report: report)
                         }
                     }
                 }
@@ -77,9 +78,10 @@ struct NetworkPanel: View {
                     }
                 }
                 HStack(spacing: 6) {
-                    Text("Codex 登录")
+                    Text("Codex 登录状态")
                         .font(.caption2)
                         .foregroundStyle(.primary)
+                        .help("只读本机 codex login status 的结果，不发起网络请求、不使用登录凭证")
                     Spacer()
                     if model.isRunningConnectionTest && report.codexLoginStatus == "检测中…" {
                         ProgressView().controlSize(.mini)
@@ -116,6 +118,12 @@ struct NetworkPanel: View {
                     }
                 }
             }
+
+            Text("检测仅匿名访问公开网站首页并读取本机登录状态，不使用你的登录信息。")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(14)
         .frame(width: 350)
@@ -133,6 +141,32 @@ struct NetworkPanel: View {
             .foregroundStyle(.tertiary)
             .tracking(0.5)
             .padding(.top, 2)
+    }
+
+    @ViewBuilder
+    private func proxyPortStatus(_ entry: ProxyEntry, report: ConnectionReport) -> some View {
+        switch entry.portListening {
+        case .some(true):
+            HStack(spacing: 3) {
+                Circle().fill(Color.green).frame(width: 6, height: 6)
+                Text("端口正常")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+            }
+        case .some(false):
+            HStack(spacing: 3) {
+                Circle().fill(Color.orange).frame(width: 6, height: 6)
+                Text("未监听")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.orange)
+            }
+        case nil:
+            if report.isComplete {
+                Text("—").font(.system(size: 9)).foregroundStyle(.tertiary)
+            } else {
+                ProgressView().controlSize(.mini)
+            }
+        }
     }
 
     @ViewBuilder

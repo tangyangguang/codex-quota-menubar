@@ -646,20 +646,13 @@ struct PopoverView: View {
         }
     }
 
-    /// 底部网络按钮的健康圆点颜色：优先看完整诊断报告，否则参考刷新错误的自动甄别。
+    /// 底部网络按钮的健康圆点：由每次刷新结果与诊断结论驱动。
+    /// 绿=可达 OpenAI，橙=网络/代理不通，灰=启动首轮刷新前未知。
     private var networkDotColor: Color {
-        if model.isRunningConnectionTest { return .secondary }
-        if let verdict = model.connectionReport?.verdict {
-            switch verdict {
-            case .ok, .needsLogin: return .green   // 网络本身正常（needsLogin 只是未登录）
-            case .offline, .proxyBlocked: return .orange
-            case .testing: return .secondary
-            }
-        }
-        switch model.errorKind {
-        case .network: return .orange       // 自动甄别判定网络不通
-        case .auth: return .green           // 认证服务可达，只是登录态问题
-        case .other, nil: return Color.secondary.opacity(0.4)
+        switch model.networkReachable {
+        case .some(true): return .green
+        case .some(false): return .orange
+        case nil: return Color.secondary.opacity(0.4)
         }
     }
 
