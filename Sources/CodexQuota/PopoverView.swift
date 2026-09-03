@@ -184,6 +184,17 @@ struct PopoverView: View {
         .frame(width: 340)
     }
 
+    /// 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前。
+    static func timeAgo(_ date: Date, now: Date = Date()) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(date)))
+        if seconds < 60 { return "刚刚" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes) 分钟前" }
+        let hours = minutes / 60
+        if hours < 24 { return "\(hours) 小时前" }
+        return "\(hours / 24) 天前"
+    }
+
     /// 状态行上的简洁错误原因：认证错误探测中显中性提示，定值后按类型给短语。
     private func statusErrorText(_ message: String) -> String {
         if model.authCheckInProgress { return "读取失败，正在检测网络…" }
@@ -317,6 +328,14 @@ struct PopoverView: View {
                     errorDetailsContent(error)
                 }
                 Spacer(minLength: 0)
+                // 展示的是缓存/还原数据时，标注数据新鲜度。
+                if let age = model.displaySnapshot.map({ Self.timeAgo($0.observedAt) }) {
+                    Text("数据 \(age)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
                 if model.errorKind == .auth {
                     Button {
                         model.startReauthentication()

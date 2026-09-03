@@ -40,6 +40,8 @@ final class AppModel {
     ///    视觉上看就像数字突然跳大，误导用户。
     /// sessionLog 数据**不会**写进这个字段，保留 app-server 的可信语义。
     private(set) var lastReliableSnapshot: QuotaSnapshot?
+    /// 离线/刷新失败时从历史库还原的最近一次快照（非实时，界面标注数据时间）。
+    private(set) var restoredSnapshot: QuotaSnapshot?
     private(set) var isRefreshing = false
     private(set) var errorMessage: String?
     /// 错误归类（决定提示与按钮）。认证错误需后台探测后才定值，探测中为 nil。
@@ -237,7 +239,7 @@ final class AppModel {
     /// 仅当两者都为空（首次启动还没拿到任何数据）时才为 nil。
     var displaySnapshot: QuotaSnapshot? {
         if let snapshot, snapshot.source == .appServer { return snapshot }
-        return lastReliableSnapshot
+        return lastReliableSnapshot ?? restoredSnapshot
     }
 
     /// 当前应展示的窗口：用户在主面板手动选过就用所选；否则按固定优先级
@@ -417,7 +419,9 @@ final class AppModel {
     }
 
     var currentHistoryAccountKey: String? {
-        if let installation = displaySnapshot?.installation {
+        // 实时快照带真实安装路径，可据此计算账号键；离线还原的快照 path 为空，
+        // 必须回退到持久化的账号键，否则取不到历史数据。
+        if let installation = displaySnapshot?.installation, !installation.path.isEmpty {
             return HistoryAccountKey.make(for: installation)
         }
         // 即使本次启动暂时离线，也允许查看上次成功账号已经落盘的历史。
@@ -761,10 +765,26 @@ final class AppModel {
         if let store {
             historyDatabaseSizeBytes = await store.databaseSizeBytes()
             historyErrorMessage = nil
+            // 离线/网络失败时也先还原最近一次快照与趋势，界面不至于空白。
+            await restoreLastSnapshotAndHistory()
         } else {
             // 打开失败（磁盘/权限/数据库损坏）必须可见，不能让历史功能静默不可用。
             historyErrorMessage = "历史数据库不可用"
         }
+    }
+
+    /// 从历史库还原最近一次快照（额度/券/套餐）并加载趋势，
+    /// 网络未通前界面先展示已有数据，实时刷新成功后自动覆盖为最新。
+    private func restoreLastSnapshotAndHistory() async {
+        guard let historyStore,
+              let accountKey = UserDefaults.standard.string(
+                forKey: Self.lastHistoryAccountKeyDefaultsKey
+              )
+        else { return }
+        if let cached = try? await historyStore.latestSnapshot(accountKey: accountKey) {
+            restoredSnapshot = cached
+        }
+        await loadRecentHistory()
     }
 
     /// 面板打开：立即刷新拿最新数据，提升打开瞬间的新鲜度。

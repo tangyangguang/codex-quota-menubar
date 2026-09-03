@@ -282,6 +282,8 @@ struct QuotaSnapshot: Equatable, Sendable {
     enum Source: String, Sendable {
         case appServer = "Codex 服务"
         case sessionLog = "本地会话"
+        /// 离线/刷新失败时从本地历史库还原的最近一次快照（非实时）。
+        case historyCache = "历史缓存"
     }
 
     /// 默认显示的窗口：按长度降序的第一个。`displayWindow` 会进一步按用户偏好过滤。
@@ -312,6 +314,9 @@ struct QuotaSnapshot: Equatable, Sendable {
         case .sessionLog:
             // 来自本地会话的回退数据，按更严格的阈值判定。
             return Date().timeIntervalSince(observedAt) > 5 * 60
+        case .historyCache:
+            // 历史缓存本身就是非实时数据，一律视为陈旧（界面会标注数据时间）。
+            return true
         }
     }
 

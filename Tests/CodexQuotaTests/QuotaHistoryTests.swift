@@ -427,3 +427,35 @@ private func historySnapshot(
     try await store.clear(accountKey: key)
     #expect(try await store.streams(accountKey: key).isEmpty)
 }
+
+@Test func latestSnapshotRestoresOfflineCache() async throws {
+    let store = try QuotaHistoryStore(databaseURL: temporaryHistoryURL())
+    let observed = Date(timeIntervalSince1970: 1_800_000_000)
+    let reset = observed.addingTimeInterval(3_600)
+    let snapshot = historySnapshot(
+        observedAt: observed,
+        remaining: 42,
+        resetsAt: reset,
+        credits: CreditsInfo(hasCredits: true, unlimited: false, balance: "12.5")
+    )
+    try await store.record(snapshot: snapshot)
+    let key = HistoryAccountKey.make(for: try #require(snapshot.installation))
+
+    let restored = try #require(try await store.latestSnapshot(accountKey: key))
+
+    // 还原的是历史缓存而非实时数据
+    #expect(restored.source == .historyCache)
+    #expect(restored.observedAt == observed)
+    #expect(restored.installation?.planType == "pro")
+    // 窗口数据完整
+    #expect(restored.windows.count == 1)
+    let window = try #require(restored.windows.first)
+    #expect(window.remainingPercent == 42)
+    #expect(window.kind == .weekly)
+    #expect(window.label == "Codex Weekly")
+    // 额度券还原
+    #expect(restored.credits?.numericBalance == 12.5)
+
+    // 没有记录过的账号返回 nil
+    #expect(try await store.latestSnapshot(accountKey: "nonexistent") == nil)
+}

@@ -442,6 +442,100 @@ actor QuotaHistoryStore {
         return values
     }
 
+    /// 还原该账号最近一次成功记录的快照（含窗口/额度券/观测时间/套餐）。
+    /// 用于离线/刷新失败时展示已有数据，source 标记为历史缓存。
+    func latestSnapshot(accountKey: String) throws -> QuotaSnapshot? {
+        let db = try requireDatabase()
+
+        // 1) 最近一条快照
+        let snapshotStmt = try Self.prepare(
+            db,
+            sql: """
+            SELECT id, observed_at, plan_type FROM snapshots
+            WHERE account_key = ?
+            ORDER BY observed_at DESC, id DESC LIMIT 1
+            """
+        )
+        defer { sqlite3_finalize(snapshotStmt) }
+        Self.bind(accountKey, to: 1, in: snapshotStmt)
+        guard sqlite3_step(snapshotStmt) == SQLITE_ROW else {
+            return nil
+        }
+        let snapshotID = sqlite3_column_int64(snapshotStmt, 0)
+        let observedAt = Date(timeIntervalSince1970: sqlite3_column_double(snapshotStmt, 1))
+        let planType = Self.text(snapshotStmt, column: 2)
+
+        // 2) 该快照的全部窗口
+        let windowStmt = try Self.prepare(
+            db,
+            sql: """
+            SELECT stream_id, limit_id, limit_name, role, kind,
+                   window_minutes, used_percent, remaining_percent, resets_at
+            FROM window_samples WHERE snapshot_id = ?
+            """
+        )
+        defer { sqlite3_finalize(windowStmt) }
+        sqlite3_bind_int64(windowStmt, 1, snapshotID)
+        var windows: [RateWindow] = []
+        var result = sqlite3_step(windowStmt)
+        while result == SQLITE_ROW {
+            if let roleRaw = Self.text(windowStmt, column: 3),
+               let role = RateWindowRole(rawValue: roleRaw),
+               let kindRaw = Self.text(windowStmt, column: 4),
+               let kind = RateWindowKind(rawValue: kindRaw) {
+                windows.append(RateWindow(
+                    usedPercent: sqlite3_column_double(windowStmt, 6),
+                    windowMinutes: sqlite3_column_double(windowStmt, 5),
+                    resetsAt: Date(timeIntervalSince1970: sqlite3_column_double(windowStmt, 8)),
+                    kind: kind,
+                    limitID: Self.text(windowStmt, column: 1),
+                    label: Self.text(windowStmt, column: 2),
+                    role: role
+                ))
+            }
+            result = sqlite3_step(windowStmt)
+        }
+        guard result == SQLITE_DONE else {
+            throw QuotaHistoryError.execute(String(cString: sqlite3_errmsg(db)))
+        }
+        guard !windows.isEmpty else { return nil }
+        windows.sort { $0.windowMinutes > $1.windowMinutes }
+
+        // 3) 该快照的额度券
+        var credits: CreditsInfo?
+        let creditStmt = try Self.prepare(
+            db,
+            sql: """
+            SELECT has_credits, unlimited, balance_text FROM credit_samples
+            WHERE snapshot_id = ? LIMIT 1
+            """
+        )
+        defer { sqlite3_finalize(creditStmt) }
+        sqlite3_bind_int64(creditStmt, 1, snapshotID)
+        if sqlite3_step(creditStmt) == SQLITE_ROW {
+            credits = CreditsInfo(
+                hasCredits: sqlite3_column_int(creditStmt, 0) != 0,
+                unlimited: sqlite3_column_int(creditStmt, 1) != 0,
+                balance: Self.text(creditStmt, column: 2)
+            )
+        }
+
+        // 4) 组装安装信息（离线时只有套餐；邮箱/路径无法从历史还原）
+        var installation = CodexInstallation(path: "", displayName: "")
+        installation.planType = planType
+        installation.accountType = "chatgpt"
+
+        return QuotaSnapshot(
+            windows: windows,
+            additionalBucketCount: 0,
+            resetCredits: nil,
+            credits: credits,
+            observedAt: observedAt,
+            source: .historyCache,
+            installation: installation
+        )
+    }
+
     func earliestDate(accountKey: String) throws -> Date? {
         let db = try requireDatabase()
         let statement = try Self.prepare(
