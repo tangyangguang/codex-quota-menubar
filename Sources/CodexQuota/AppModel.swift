@@ -72,8 +72,8 @@ final class AppModel {
     private(set) var recentCreditsPoints: [CreditsHistoryPoint] = []
     /// nil 表示继续按窗口偏好自动选择；`credits` 或 streamID 表示用户明确选择的菜单栏指标。
     private(set) var selectedMetricID: String?
-    /// 浮层紧凑趋势的时间范围：1 = 24 小时，7 = 7 天。
-    private(set) var compactTrendDays = 1
+    /// 浮层紧凑趋势的时间范围：1 = 24 小时，7 = 7 天。默认 7 天，用户选择后持久化。
+    private(set) var compactTrendDays = 7
     private(set) var historyDatabaseSizeBytes: Int64 = 0
     private(set) var historyErrorMessage: String?
     private(set) var isLoadingHistory = false
@@ -112,6 +112,7 @@ final class AppModel {
     private static let lastHistoryAccountKeyDefaultsKey = "lastHistoryAccountKey"
     private static let hideAccountEmailDefaultsKey = "hideAccountEmail"
     private static let metricSelectionsDefaultsKey = "menuBarMetricSelectionsByAccount"
+    private static let compactTrendDaysDefaultsKey = "compactTrendDays"
     static let creditsMetricID = "credits"
 
     /// 当前自动刷新间隔。修改后会持久化并重建定时器。
@@ -162,10 +163,11 @@ final class AppModel {
         }
     }
 
-    /// 切换浮层趋势图的时间范围（24 小时 / 7 天）并立即重新加载。
+    /// 切换浮层趋势图的时间范围（24 小时 / 7 天）并立即重新加载；选择持久化。
     func setCompactTrendDays(_ days: Int) {
         guard days == 1 || days == 7, compactTrendDays != days else { return }
         compactTrendDays = days
+        UserDefaults.standard.set(days, forKey: Self.compactTrendDaysDefaultsKey)
         reloadRecentHistory()
     }
 
@@ -216,6 +218,8 @@ final class AppModel {
         }
         hideAccountEmail = UserDefaults.standard.bool(forKey: Self.hideAccountEmailDefaultsKey)
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
+        let storedTrendDays = UserDefaults.standard.integer(forKey: Self.compactTrendDaysDefaultsKey)
+        compactTrendDays = (storedTrendDays == 1 || storedTrendDays == 7) ? storedTrendDays : 7
         selectedMetricID = nil
     }
 
@@ -273,19 +277,6 @@ final class AppModel {
         selectedMetricID = id
         persistMetricSelection()
         reloadRecentHistory()
-    }
-
-    nonisolated static func shortMetricName(for window: RateWindow) -> String {
-        switch window.kind {
-        case .weekly: return "周"
-        case .monthly: return "月"
-        case .short:
-            let hours = window.windowMinutes / 60
-            if abs(hours - hours.rounded()) < 0.001 { return "\(Int(hours.rounded()))h" }
-            return window.kind.displayName(windowMinutes: window.windowMinutes)
-        case .other:
-            return window.kind.displayName(windowMinutes: window.windowMinutes)
-        }
     }
 
     /// 是否在用陈旧数据展示（当前轮次刷新失败/未取到，只能显示上次成功的值）。

@@ -7,7 +7,6 @@ struct PopoverView: View {
     @Bindable var model: AppModel
     @State private var isShowingSettings = false
     @State private var isConfirmingHistoryClear = false
-    @State private var compactSelectedDate: Date?
     @State private var isShowingErrorDetails = false
 
     private static let dateFormatter: DateFormatter = {
@@ -30,43 +29,6 @@ struct PopoverView: View {
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
-
-    /// 趋势 X 轴标签：固定紧凑数字格式，不随系统语言变长（避免“8月27日”重叠）。
-    private static let axisHourFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
-
-    private static let axisDayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "M/d"
-        return formatter
-    }()
-
-    private func compactAxisLabel(_ date: Date, span: TimeInterval) -> String {
-        // 格式按实际数据跨度决定，而不是按所选范围：
-        // 数据不足一天（哪怕切到 7D）也用时:分，避免多个刻度落在同一天。
-        span >= 36 * 3600
-            ? Self.axisDayFormatter.string(from: date)
-            : Self.axisHourFormatter.string(from: date)
-    }
-
-    /// 5 个等分刻度（含首尾）：最右标签就是最新数据时间，边缘标签用锚点防溢出。
-    private func compactTickDates(first: Date?, last: Date?) -> [Date] {
-        guard let first, let last, last.timeIntervalSince(first) > 60 else { return [] }
-        let span = last.timeIntervalSince(first)
-        return (0...4).map { first.addingTimeInterval(span * Double($0) / 4) }
-    }
-
-    /// 轴标签文本（9pt 等宽数字，紧凑格式）。
-    private func compactAxisLabelText(_ date: Date, span: TimeInterval) -> some View {
-        Text(compactAxisLabel(date, span: span))
-            .font(.system(size: 9))
-            .monospacedDigit()
-    }
 
     /// 浮层趋势图的范围切换：等宽小胶囊，字号与“趋势”标签一致，不抢视觉。
     private var compactRangePicker: some View {
@@ -143,13 +105,27 @@ struct PopoverView: View {
         }
     }
 
-    /// 错误详情弹窗：完整信息可选择复制，登录失效可一键终端重登。
+    /// 错误详情弹窗：完整信息可选择，右上角一键复制，登录失效可终端重登。
     @ViewBuilder
     private func errorDetailsContent(_ error: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("刷新错误详情", systemImage: "exclamationmark.triangle.fill")
-                .font(.headline)
-                .foregroundStyle(.orange)
+            HStack {
+                Label("刷新错误详情", systemImage: "exclamationmark.triangle.fill")
+                    .font(.headline)
+                    .foregroundStyle(.orange)
+                Spacer()
+                Button {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(error, forType: .string)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .foregroundStyle(.secondary)
+                .help("复制错误信息")
+            }
             ScrollView {
                 Text(error)
                     .font(.caption)
@@ -158,9 +134,6 @@ struct PopoverView: View {
             }
             .frame(height: 130)
             HStack {
-                Text("复制后可粘贴反馈；若为登录失效可点下方按钮重新登录")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
                 Spacer()
                 Button("关闭") {
                     isShowingErrorDetails = false
@@ -168,11 +141,6 @@ struct PopoverView: View {
                 Button("在终端重新登录") {
                     isShowingErrorDetails = false
                     model.startReauthentication()
-                }
-                Button("复制错误信息") {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(error, forType: .string)
                 }
             }
         }
@@ -379,7 +347,9 @@ struct PopoverView: View {
             model.selectMetric(id: id)
         } label: {
             VStack(spacing: 1) {
-                Text(title).lineLimit(1)
+                Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Text(value).fontWeight(.semibold).monospacedDigit().lineLimit(1)
             }
             .font(.caption)
@@ -468,7 +438,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(Self.windowDisplayName(window))
+                        Text(window.displayName)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -519,220 +489,34 @@ struct PopoverView: View {
         return "\(credits.availableCount) 张"
     }
 
-    private var compactSelectedPoint: HistoryPoint? {
-        guard !model.recentHistoryPoints.isEmpty else { return nil }
-        guard let compactSelectedDate else { return model.recentHistoryPoints.last }
-        return model.recentHistoryPoints.min {
-            abs($0.observedAt.timeIntervalSince(compactSelectedDate))
-                < abs($1.observedAt.timeIntervalSince(compactSelectedDate))
-        }
-    }
-
-    private var compactSelectedCreditPoint: CreditsHistoryPoint? {
-        let values = model.recentCreditsPoints.filter { $0.numericBalance != nil }
-        guard !values.isEmpty else { return nil }
-        guard let compactSelectedDate else { return values.last }
-        return values.min {
-            abs($0.observedAt.timeIntervalSince(compactSelectedDate))
-                < abs($1.observedAt.timeIntervalSince(compactSelectedDate))
-        }
-    }
-
-    private var compactYDomain: ClosedRange<Double> {
-        HistoryChartScale.domain(
-            values: model.recentHistoryPoints.map(\.remainingPercent),
-            focused: true
-        )
-    }
-
     @ViewBuilder
     private var trendSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(model.isDisplayingCredits ? "Credits 趋势" : "趋势")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .tracking(0.5)
+                compactRangePicker
+                Spacer()
+            }
+            // 独立 Equatable 子视图：错误弹窗开合等父视图状态变化不会重建图表。
+            CompactTrendChart(points: compactTrendPoints, kind: model.isDisplayingCredits ? .credits : .percent)
+                .equatable()
+        }
+    }
+
+    private var compactTrendPoints: [CompactTrendChart.Point] {
         if model.isDisplayingCredits {
-            creditsTrendSection
-        } else {
-            quotaTrendSection
+            return model.recentCreditsPoints.compactMap { point in
+                point.numericBalance.map { CompactTrendChart.Point(date: point.observedAt, value: $0) }
+            }
+        }
+        return model.recentHistoryPoints.map {
+            CompactTrendChart.Point(date: $0.observedAt, value: $0.remainingPercent)
         }
     }
 
-    @ViewBuilder
-    private var quotaTrendSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("趋势")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .tracking(0.5)
-                compactRangePicker
-                if let point = compactSelectedPoint {
-                    Text("\(Self.timeFormatter.string(from: point.observedAt)) · \(QuotaSnapshot.format(percent: point.remainingPercent))%")
-                        .font(.caption.monospacedDigit().weight(.medium))
-                }
-                Spacer()
-            }
-            if model.recentHistoryPoints.count >= 2 {
-                let ticks = compactTickDates(
-                    first: model.recentHistoryPoints.first?.observedAt,
-                    last: model.recentHistoryPoints.last?.observedAt
-                )
-                Chart {
-                    ForEach(model.recentHistoryPoints) { point in
-                        LineMark(
-                            x: .value("时间", point.observedAt),
-                            y: .value("剩余", point.remainingPercent)
-                        )
-                        .interpolationMethod(.stepEnd)
-                        .foregroundStyle(.tint)
-                    }
-                    if let point = compactSelectedPoint, compactSelectedDate != nil {
-                        RuleMark(x: .value("选择时间", point.observedAt))
-                            .foregroundStyle(.secondary)
-                        PointMark(
-                            x: .value("时间", point.observedAt),
-                            y: .value("剩余", point.remainingPercent)
-                        )
-                        .symbolSize(35)
-                        .foregroundStyle(.tint)
-                    }
-                }
-                .chartYScale(domain: compactYDomain)
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
-                        AxisGridLine().foregroundStyle(.secondary.opacity(0.18))
-                        AxisValueLabel {
-                            if let number = value.as(Double.self) {
-                                Text("\(Int(number.rounded()))%")
-                            }
-                        }
-                    }
-                }
-                .chartXAxis {
-                    if ticks.count == 5 {
-                        let span = ticks[4].timeIntervalSince(ticks[0])
-                        AxisMarks(preset: .aligned, values: Array(ticks[1...3])) { value in
-                            AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                            if let date = value.as(Date.self) {
-                                AxisValueLabel { compactAxisLabelText(date, span: span) }
-                            }
-                        }
-                        AxisMarks(values: [ticks[0]]) { value in
-                            if let date = value.as(Date.self) {
-                                AxisValueLabel(anchor: .topLeading) { compactAxisLabelText(date, span: span) }
-                            }
-                        }
-                        AxisMarks(values: [ticks[4]]) { value in
-                            if let date = value.as(Date.self) {
-                                AxisValueLabel(anchor: .topTrailing) { compactAxisLabelText(date, span: span) }
-                            }
-                        }
-                    }
-                }
-                .chartXSelection(value: $compactSelectedDate)
-                .frame(height: 112)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-                .help("移动指针查看该时刻的剩余额度")
-            } else {
-                Text("历史正在累积，成功刷新两次后显示趋势。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var creditsTrendSection: some View {
-        let numericPoints = model.recentCreditsPoints.filter { $0.numericBalance != nil }
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Credits 趋势")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .tracking(0.5)
-                compactRangePicker
-                if let point = compactSelectedCreditPoint, let balance = point.numericBalance {
-                    Text("\(Self.timeFormatter.string(from: point.observedAt)) · \(QuotaSnapshot.format(percent: balance))")
-                        .font(.caption.monospacedDigit().weight(.medium))
-                }
-                Spacer()
-            }
-            if numericPoints.count >= 2 {
-                let ticks = compactTickDates(
-                    first: numericPoints.first?.observedAt,
-                    last: numericPoints.last?.observedAt
-                )
-                Chart {
-                    ForEach(numericPoints) { point in
-                        if let balance = point.numericBalance {
-                            LineMark(
-                                x: .value("时间", point.observedAt),
-                                y: .value("Credits", balance)
-                            )
-                            .interpolationMethod(.stepEnd)
-                            .foregroundStyle(.tint)
-                        }
-                    }
-                    if let point = compactSelectedCreditPoint,
-                       let balance = point.numericBalance,
-                       compactSelectedDate != nil {
-                        RuleMark(x: .value("选择时间", point.observedAt))
-                            .foregroundStyle(.secondary)
-                        PointMark(
-                            x: .value("时间", point.observedAt),
-                            y: .value("Credits", balance)
-                        )
-                        .symbolSize(35)
-                        .foregroundStyle(.tint)
-                    }
-                }
-                .chartYScale(domain: Self.creditsDomain(numericPoints.compactMap(\.numericBalance)))
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
-                        AxisGridLine().foregroundStyle(.secondary.opacity(0.18))
-                        AxisValueLabel {
-                            if let number = value.as(Double.self) {
-                                Text(QuotaSnapshot.format(percent: number))
-                            }
-                        }
-                    }
-                }
-                .chartXAxis {
-                    if ticks.count == 5 {
-                        let span = ticks[4].timeIntervalSince(ticks[0])
-                        AxisMarks(preset: .aligned, values: Array(ticks[1...3])) { value in
-                            AxisGridLine().foregroundStyle(.secondary.opacity(0.12))
-                            if let date = value.as(Date.self) {
-                                AxisValueLabel { compactAxisLabelText(date, span: span) }
-                            }
-                        }
-                        AxisMarks(values: [ticks[0]]) { value in
-                            if let date = value.as(Date.self) {
-                                AxisValueLabel(anchor: .topLeading) { compactAxisLabelText(date, span: span) }
-                            }
-                        }
-                        AxisMarks(values: [ticks[4]]) { value in
-                            if let date = value.as(Date.self) {
-                                AxisValueLabel(anchor: .topTrailing) { compactAxisLabelText(date, span: span) }
-                            }
-                        }
-                    }
-                }
-                .chartXSelection(value: $compactSelectedDate)
-                .frame(height: 112)
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-            } else {
-                Text("Credits 历史正在累积，成功刷新两次后显示趋势。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-            }
-        }
-    }
 
     private var footer: some View {
         HStack {
@@ -969,28 +753,11 @@ struct PopoverView: View {
         }
     }
 
-    private static func windowDisplayName(_ window: RateWindow) -> String {
-        window.displayName
-    }
-
-    private static func shortMetricName(_ window: RateWindow) -> String {
-        AppModel.shortMetricName(for: window)
-    }
-
     private static func metricSelectionTitle(_ window: RateWindow, among windows: [RateWindow]) -> String {
-        let short = shortMetricName(window)
-        let hasDuplicate = windows.filter { shortMetricName($0) == short }.count > 1
-        guard hasDuplicate else { return short }
-        if let label = window.label, !label.isEmpty { return label }
-        return window.kind.displayName(windowMinutes: window.windowMinutes)
-    }
-
-    private static func creditsDomain(_ values: [Double]) -> ClosedRange<Double> {
-        guard let minimum = values.min(), let maximum = values.max() else { return 0...1 }
-        let span = max(1, maximum - minimum)
-        let lower = max(0, floor(minimum - span * 0.12))
-        let upper = max(lower + 1, ceil(maximum + span * 0.08))
-        return lower...upper
+        // 主额度只显周期；模型桶显“模型·周期”。重名（多桶缩写冲突）时回退完整名称。
+        let title = window.cardTitle
+        let hasDuplicate = windows.filter { $0.cardTitle == title }.count > 1
+        return hasDuplicate ? window.displayName : title
     }
 
     private static func timeRemaining(until date: Date, now: Date = Date()) -> String {

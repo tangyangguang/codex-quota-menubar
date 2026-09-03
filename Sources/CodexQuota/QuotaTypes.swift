@@ -168,6 +168,48 @@ struct RateWindow: Equatable, Sendable {
         let bucket = limitID ?? "legacy"
         return "\(bucket):\(role.rawValue):\(Int(windowMinutes.rounded()))"
     }
+
+    /// 菜单栏卡片用的短周期名：周 / 月 / 5H / 3D。
+    var periodShortName: String {
+        switch kind {
+        case .weekly: return "周"
+        case .monthly: return "月"
+        case .short, .other:
+            let days = windowMinutes / (24 * 60)
+            if days >= 1, abs(days - days.rounded()) < 0.001 {
+                return "\(Int(days.rounded()))D"
+            }
+            let hours = windowMinutes / 60
+            if abs(hours - hours.rounded()) < 0.001 {
+                return "\(Int(hours.rounded()))H"
+            }
+            return "\(Int(windowMinutes.rounded()))m"
+        }
+    }
+
+    /// 模型专用桶的紧凑名称（服务端 limitName 如 "GPT-5.3-Codex-Spark" → "Spark"）；
+    /// 主额度桶（limitName 为空）返回 nil。
+    var bucketShortName: String? {
+        guard let label, !label.isEmpty else { return nil }
+        let tokens = label
+            .components(separatedBy: CharacterSet(charactersIn: "- "))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .filter { $0.lowercased() != "gpt" && $0.lowercased() != "codex" }
+        guard !tokens.isEmpty else { return label }
+        // 多段且最后一段是纯字母（产品后缀如 Spark / Mini）时，用后缀最简短。
+        if tokens.count > 1, let last = tokens.last, last.allSatisfy(\.isLetter) {
+            return last
+        }
+        return tokens.joined(separator: "·")
+    }
+
+    /// 菜单栏卡片标题：主额度只显示周期（周 / 5H）；
+    /// 模型桶显示“模型·周期”（如 Spark·周、Spark·5H），避免与主额度同周期窗口混淆。
+    var cardTitle: String {
+        guard let bucket = bucketShortName else { return periodShortName }
+        return "\(bucket)·\(periodShortName)"
+    }
 }
 
 /// 服务端返回的可用额度重置券详情。应用只读展示，不调用消费接口。

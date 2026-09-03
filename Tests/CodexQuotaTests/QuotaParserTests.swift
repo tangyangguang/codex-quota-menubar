@@ -313,3 +313,28 @@ func readsLiveQuotaThroughSupportedAppServer() async throws {
     #expect((0...100).contains(snapshot.windows[0].remainingPercent))
     #expect(snapshot.windows[0].resetsAt > Date())
 }
+
+@Test func cardTitleDistinguishesMainAndModelBucketsAcrossPlans() {
+    let now = Date().addingTimeInterval(3600)
+    func window(_ minutes: Double, _ label: String?, _ limitID: String?, _ role: RateWindowRole) -> RateWindow {
+        RateWindow(
+            usedPercent: 10,
+            windowMinutes: minutes,
+            resetsAt: now,
+            kind: QuotaParser.classify(windowMinutes: minutes),
+            limitID: limitID,
+            label: label,
+            role: role
+        )
+    }
+    // Pro 套餐：主桶周窗口 + 模型桶（Spark）5H 与周窗口
+    #expect(window(10080, nil, "codex", .primary).cardTitle == "周")
+    #expect(window(300, "GPT-5.3-Codex-Spark", "codex_bengalfox", .primary).cardTitle == "Spark·5H")
+    #expect(window(10080, "GPT-5.3-Codex-Spark", "codex_bengalfox", .secondary).cardTitle == "Spark·周")
+    // Plus 套餐：主桶也有 5H，与模型桶 5H 必须可区分
+    #expect(window(300, nil, "codex", .primary).cardTitle == "5H")
+    // 只有版本号、无产品后缀的模型名
+    #expect(window(300, "GPT-5-Codex", "codex_foo", .primary).cardTitle == "5·5H")
+    // 月窗口
+    #expect(window(43200, nil, "codex", .primary).cardTitle == "月")
+}
