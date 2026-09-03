@@ -17,9 +17,16 @@ struct EndpointProbe: Equatable, Sendable, Identifiable {
     }
 }
 
+/// 一条系统代理配置（如 HTTP → 127.0.0.1:7892）。
+struct ProxyEntry: Identifiable, Equatable, Sendable {
+    let label: String   // HTTP / HTTPS / SOCKS
+    let value: String   // host:port
+    var id: String { label }
+}
+
 /// 一次完整连接诊断的结果。检测过程中也会以“部分填充”的形式流式回传。
 struct ConnectionReport: Equatable, Sendable {
-    var proxyDescription: String
+    var proxyEntries: [ProxyEntry]
     var endpoints: [EndpointProbe]
     var codexLoginStatus: String
     var conclusion: String
@@ -64,8 +71,6 @@ enum ConnectionDiagnostics {
         return await [auth, api].contains { $0.0 }
     }
 
-    /// 系统代理信息（同步、即时，检测开始前即可显示）。
-    static func proxyDescription() -> String { currentProxyDescription() }
 
     /// 检测开始前的骨架报告：结构完整、所有项目为检测中，供 UI 立即渲染。
     static func skeletonReport() -> ConnectionReport {
@@ -73,7 +78,7 @@ enum ConnectionDiagnostics {
             baselineEndpoints.map { ($0.name, $0.url, true) } +
             proxiedEndpoints.map { ($0.name, $0.url, false) }
         return ConnectionReport(
-            proxyDescription: currentProxyDescription(),
+            proxyEntries: currentProxyEntries(),
             endpoints: specs.map { EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing) },
             codexLoginStatus: "检测中…",
             conclusion: "正在检测网络与代理…",
@@ -95,11 +100,11 @@ enum ConnectionDiagnostics {
         var probes = specs.map {
             EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing)
         }
-        let proxyDescription = currentProxyDescription()
+        let proxyEntries = currentProxyEntries()
 
         func publish(loginStatus: String, complete: Bool, verdict: ConnectionReport.Verdict, conclusion: String) {
             onUpdate(ConnectionReport(
-                proxyDescription: proxyDescription,
+                proxyEntries: proxyEntries,
                 endpoints: probes,
                 codexLoginStatus: loginStatus,
                 conclusion: conclusion,
@@ -162,7 +167,7 @@ enum ConnectionDiagnostics {
         }
 
         let final = ConnectionReport(
-            proxyDescription: proxyDescription,
+            proxyEntries: proxyEntries,
             endpoints: probes,
             codexLoginStatus: loginStatus,
             conclusion: conclusion,
@@ -175,26 +180,23 @@ enum ConnectionDiagnostics {
 
     // MARK: - 代理信息
 
-    private static func currentProxyDescription() -> String {
+    /// 读取系统代理配置，按协议拆成结构化条目（同步、即时，检测开始前即可显示）。
+    private static func currentProxyEntries() -> [ProxyEntry] {
         guard let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
               let settings = raw as? [String: Any] else {
-            return "未检测到系统代理"
+            return []
         }
-        var parts: [String] = []
+        var entries: [ProxyEntry] = []
         if let host = settings["HTTPProxy"] as? String, let port = settings["HTTPPort"] {
-            parts.append("HTTP \(host):\(port)")
+            entries.append(ProxyEntry(label: "HTTP", value: "\(host):\(port)"))
         }
         if let host = settings["HTTPSProxy"] as? String, let port = settings["HTTPSPort"] {
-            parts.append("HTTPS \(host):\(port)")
+            entries.append(ProxyEntry(label: "HTTPS", value: "\(host):\(port)"))
         }
         if let host = settings["SOCKSProxy"] as? String, let port = settings["SOCKSPort"] {
-            parts.append("SOCKS \(host):\(port)")
+            entries.append(ProxyEntry(label: "SOCKS", value: "\(host):\(port)"))
         }
-        if parts.isEmpty {
-            // 未配置系统代理时，Clash/Surge 的 TUN 透明代理仍可能生效。
-            return "未检测到系统代理（若用 TUN/增强模式仍可联网）"
-        }
-        return "系统代理：" + parts.joined(separator: "，")
+        return entries
     }
 
     // MARK: - 端点探测

@@ -32,14 +32,32 @@ struct NetworkPanel: View {
                 .help("重新检测")
             }
 
-            // 代理信息即时可读，无需等待网络探测。
-            Text(report.proxyDescription)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
+            // 系统代理：每条协议一行，等宽对齐；无代理时给出说明。
+            sectionTitle("系统代理")
+            if report.proxyEntries.isEmpty {
+                Text("未检测到系统代理（若用 TUN/增强模式仍可联网）")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .textSelection(.enabled)
+            } else {
+                VStack(spacing: 3) {
+                    ForEach(report.proxyEntries) { entry in
+                        HStack(spacing: 8) {
+                            Text(entry.label)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, alignment: .leading)
+                            Text(entry.value)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                            Spacer()
+                        }
+                    }
+                }
+            }
 
-            Divider().padding(.vertical, 1)
-
+            sectionTitle("连通性")
             // 端点列表：检测中也完整显示，右侧逐项转圈/出结果。
             VStack(spacing: 5) {
                 ForEach(report.endpoints) { endpoint in
@@ -74,8 +92,7 @@ struct NetworkPanel: View {
                 }
             }
 
-            Divider().padding(.vertical, 1)
-
+            sectionTitle("结论")
             HStack(alignment: .top, spacing: 6) {
                 Image(systemName: verdictIcon(report.verdict))
                     .font(.caption2)
@@ -108,6 +125,14 @@ struct NetworkPanel: View {
                 model.testConnection()
             }
         }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .tracking(0.5)
+            .padding(.top, 2)
     }
 
     @ViewBuilder
