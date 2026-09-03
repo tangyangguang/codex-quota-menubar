@@ -611,6 +611,7 @@ struct PopoverView: View {
             Button { isShowingNetwork = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "network")
+                    Text("网络")
                     Circle()
                         .fill(networkDotColor)
                         .frame(width: 7, height: 7)
@@ -652,6 +653,7 @@ struct PopoverView: View {
             switch verdict {
             case .ok, .needsLogin: return .green   // 网络本身正常（needsLogin 只是未登录）
             case .offline, .proxyBlocked: return .orange
+            case .testing: return .secondary
             }
         }
         switch model.errorKind {

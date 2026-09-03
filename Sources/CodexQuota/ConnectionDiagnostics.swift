@@ -17,7 +17,7 @@ struct EndpointProbe: Equatable, Sendable, Identifiable {
     }
 }
 
-/// 一次完整连接诊断的结果。
+/// 一次完整连接诊断的结果。检测过程中也会以“部分填充”的形式流式回传。
 struct ConnectionReport: Equatable, Sendable {
     var proxyDescription: String
     var endpoints: [EndpointProbe]
@@ -25,8 +25,11 @@ struct ConnectionReport: Equatable, Sendable {
     var conclusion: String
     /// 结论倾向：网络问题 / 需要登录 / 其他。
     var verdict: Verdict
+    /// 是否全部检测完成（false 表示仍有项目在检测中）。
+    var isComplete: Bool
 
     enum Verdict: Equatable, Sendable {
+        case testing       // 检测中
         case offline       // 本机基础网络不通
         case proxyBlocked  // 本机有网，但代理无法访问 OpenAI
         case needsLogin    // 网络正常但未登录
@@ -61,10 +64,30 @@ enum ConnectionDiagnostics {
         return await [auth, api].contains { $0.0 }
     }
 
-    /// 完整诊断：代理信息 + 分层端点探测 + codex 登录状态 + 结论。
-    static func runFullReport(codexBinary: String?) async -> ConnectionReport {
-        let proxyDescription = currentProxyDescription()
+    /// 系统代理信息（同步、即时，检测开始前即可显示）。
+    static func proxyDescription() -> String { currentProxyDescription() }
 
+    /// 检测开始前的骨架报告：结构完整、所有项目为检测中，供 UI 立即渲染。
+    static func skeletonReport() -> ConnectionReport {
+        let specs: [(name: String, url: String, direct: Bool)] =
+            baselineEndpoints.map { ($0.name, $0.url, true) } +
+            proxiedEndpoints.map { ($0.name, $0.url, false) }
+        return ConnectionReport(
+            proxyDescription: currentProxyDescription(),
+            endpoints: specs.map { EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing) },
+            codexLoginStatus: "检测中…",
+            conclusion: "正在检测网络与代理…",
+            verdict: .testing,
+            isComplete: false
+        )
+    }
+
+    /// 完整诊断：代理信息 + 分层端点探测 + codex 登录状态 + 结论。
+    /// 每完成一个项目就通过 onUpdate 回传一次部分报告，UI 可逐项填充。
+    static func runFullReport(
+        codexBinary: String?,
+        onUpdate: @escaping @Sendable (ConnectionReport) -> Void = { _ in }
+    ) async -> ConnectionReport {
         let specs: [(name: String, url: String, direct: Bool)] =
             baselineEndpoints.map { ($0.name, $0.url, true) } +
             proxiedEndpoints.map { ($0.name, $0.url, false) }
@@ -72,6 +95,21 @@ enum ConnectionDiagnostics {
         var probes = specs.map {
             EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing)
         }
+        let proxyDescription = currentProxyDescription()
+
+        func publish(loginStatus: String, complete: Bool, verdict: ConnectionReport.Verdict, conclusion: String) {
+            onUpdate(ConnectionReport(
+                proxyDescription: proxyDescription,
+                endpoints: probes,
+                codexLoginStatus: loginStatus,
+                conclusion: conclusion,
+                verdict: verdict,
+                isComplete: complete
+            ))
+        }
+
+        publish(loginStatus: "检测中…", complete: false, verdict: .testing,
+                conclusion: "正在检测网络与代理…")
 
         await withTaskGroup(of: (Int, Bool, String).self) { group in
             for (index, spec) in specs.enumerated() {
@@ -87,6 +125,8 @@ enum ConnectionDiagnostics {
             }
             for await (index, ok, text) in group {
                 probes[index].status = ok ? .reachable(text) : .unreachable(text)
+                publish(loginStatus: "检测中…", complete: false, verdict: .testing,
+                        conclusion: "正在检测网络与代理…")
             }
         }
 
@@ -98,8 +138,10 @@ enum ConnectionDiagnostics {
         let apiOK = reachable("https://api.openai.com")
 
         let loginStatus = await codexLoginStatus(binary: codexBinary)
-        let notLoggedIn = loginStatus == "未登录"
+        publish(loginStatus: loginStatus, complete: false, verdict: .testing,
+                conclusion: "正在汇总检测结果…")
 
+        let notLoggedIn = loginStatus == "未登录"
         let verdict: ConnectionReport.Verdict
         let conclusion: String
         if !baselineOK {
@@ -119,13 +161,16 @@ enum ConnectionDiagnostics {
             conclusion = "网络与登录状态均正常，错误可能来自 OpenAI 服务端或 Codex 本身，请复制原始错误信息进一步排查。"
         }
 
-        return ConnectionReport(
+        let final = ConnectionReport(
             proxyDescription: proxyDescription,
             endpoints: probes,
             codexLoginStatus: loginStatus,
             conclusion: conclusion,
-            verdict: verdict
+            verdict: verdict,
+            isComplete: true
         )
+        onUpdate(final)
+        return final
     }
 
     // MARK: - 代理信息

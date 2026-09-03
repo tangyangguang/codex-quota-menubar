@@ -396,15 +396,18 @@ final class AppModel {
         }
     }
 
-    /// 详情弹窗里的“测试连接”：完整分层诊断。
+    /// 网络诊断：立即给骨架报告（结构完整、各项检测中），随后流式逐项填充。
     func testConnection() {
         guard !isRunningConnectionTest else { return }
         isRunningConnectionTest = true
-        connectionReport = nil
+        connectionReport = ConnectionDiagnostics.skeletonReport()
         let binary = currentCodexBinary
         Task {
-            let report = await ConnectionDiagnostics.runFullReport(codexBinary: binary)
-            self.connectionReport = report
+            _ = await ConnectionDiagnostics.runFullReport(codexBinary: binary) { partial in
+                Task { @MainActor in
+                    self.connectionReport = partial
+                }
+            }
             self.isRunningConnectionTest = false
         }
     }

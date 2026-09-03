@@ -2,13 +2,16 @@ import SwiftUI
 
 /// 网络诊断面板：从底部工具栏的网络按钮打开，任何时候都可检测代理/OpenAI 健康度。
 /// 国内用户普遍依赖代理访问 OpenAI，因此这是一个常驻工具而非错误页的附属功能。
+/// 检测中也渲染完整骨架（要测的网站列表、代理信息立即显示），结果逐项填充。
 struct NetworkPanel: View {
     let model: AppModel
     var onRetry: () -> Void = {}
     var onRelogin: () -> Void = {}
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // AppModel 开始检测时会立即给骨架报告；nil 时本地兜底一个骨架，结构始终完整。
+        let report = model.connectionReport ?? ConnectionDiagnostics.skeletonReport()
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Label("网络诊断", systemImage: "network")
                     .font(.headline)
@@ -29,17 +32,58 @@ struct NetworkPanel: View {
                 .help("重新检测")
             }
 
-            if let report = model.connectionReport {
-                reportView(report)
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(model.isRunningConnectionTest ? "正在检测网络与代理…" : "点击右上角按钮开始检测")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
+            // 代理信息即时可读，无需等待网络探测。
+            Text(report.proxyDescription)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+
+            Divider().padding(.vertical, 1)
+
+            // 端点列表：检测中也完整显示，右侧逐项转圈/出结果。
+            VStack(spacing: 5) {
+                ForEach(report.endpoints) { endpoint in
+                    HStack(spacing: 6) {
+                        Text(endpoint.name)
+                            .font(.caption2)
+                            .foregroundStyle(.primary)
+                        if endpoint.direct {
+                            Text("直连")
+                                .font(.system(size: 8))
+                                .padding(.horizontal, 3)
+                                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                .foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                        endpointStatus(endpoint.status)
+                    }
                 }
-                .frame(height: 120)
+                HStack(spacing: 6) {
+                    Text("Codex 登录")
+                        .font(.caption2)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if model.isRunningConnectionTest && report.codexLoginStatus == "检测中…" {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(report.codexLoginStatus)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(loginColor(report.codexLoginStatus))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            Divider().padding(.vertical, 1)
+
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: verdictIcon(report.verdict))
+                    .font(.caption2)
+                    .foregroundStyle(verdictColor(report.verdict))
+                Text(report.conclusion)
+                    .font(.caption2)
+                    .foregroundStyle(report.isComplete ? .secondary : .tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             reauthStatusView
@@ -49,7 +93,7 @@ struct NetworkPanel: View {
                 Button("重试刷新") {
                     onRetry()
                 }
-                if model.connectionReport?.verdict == .needsLogin {
+                if report.verdict == .needsLogin {
                     Button("重新登录") {
                         onRelogin()
                     }
@@ -59,7 +103,7 @@ struct NetworkPanel: View {
         .padding(14)
         .frame(width: 350)
         .onAppear {
-            // 每次打开都重新检测，确保显示的是当前网络状态。
+            // 每次打开都重新检测（testConnection 会立即给骨架，不会空白）。
             if !model.isRunningConnectionTest {
                 model.testConnection()
             }
@@ -89,59 +133,6 @@ struct NetworkPanel: View {
     }
 
     @ViewBuilder
-    private func reportView(_ report: ConnectionReport) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(report.proxyDescription)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-
-            Divider().padding(.vertical, 1)
-
-            ForEach(report.endpoints) { endpoint in
-                HStack(spacing: 6) {
-                    Text(endpoint.name)
-                        .font(.caption2)
-                        .foregroundStyle(.primary)
-                    if endpoint.direct {
-                        Text("直连")
-                            .font(.system(size: 8))
-                            .padding(.horizontal, 3)
-                            .background(Capsule().fill(Color.primary.opacity(0.08)))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    endpointStatus(endpoint.status)
-                }
-            }
-
-            HStack(spacing: 6) {
-                Text("Codex 登录")
-                    .font(.caption2)
-                    .foregroundStyle(.primary)
-                Spacer()
-                Text(report.codexLoginStatus)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(report.codexLoginStatus == "未登录" ? .orange : .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            Divider().padding(.vertical, 1)
-
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: verdictIcon(report.verdict))
-                    .font(.caption2)
-                    .foregroundStyle(verdictColor(report.verdict))
-                Text(report.conclusion)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    @ViewBuilder
     private func endpointStatus(_ status: EndpointProbe.Status) -> some View {
         switch status {
         case .testing:
@@ -163,8 +154,15 @@ struct NetworkPanel: View {
         }
     }
 
+    private func loginColor(_ status: String) -> Color {
+        if status == "未登录" { return .orange }
+        if status == "检测中…" { return Color.secondary.opacity(0.5) }
+        return .secondary
+    }
+
     private func verdictIcon(_ verdict: ConnectionReport.Verdict) -> String {
         switch verdict {
+        case .testing: return "dot.radiowaves.left.and.right"
         case .ok: return "checkmark.circle.fill"
         case .needsLogin: return "person.crop.circle.badge.exclamationmark"
         case .offline, .proxyBlocked: return "exclamationmark.triangle.fill"
@@ -172,6 +170,10 @@ struct NetworkPanel: View {
     }
 
     private func verdictColor(_ verdict: ConnectionReport.Verdict) -> Color {
-        verdict == .ok ? .green : .orange
+        switch verdict {
+        case .testing: return .secondary
+        case .ok: return .green
+        case .needsLogin, .offline, .proxyBlocked: return .orange
+        }
     }
 }
