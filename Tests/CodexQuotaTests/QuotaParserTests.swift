@@ -338,3 +338,15 @@ func readsLiveQuotaThroughSupportedAppServer() async throws {
     // 月窗口
     #expect(window(43200, nil, "codex", .primary).cardTitle == "月")
 }
+
+@Test func errorClassificationDistinguishesAuthAndNetwork() {
+    // 真实 app-server 认证错误（令牌刷新失败/未登录）
+    #expect(QuotaError.classify(message: "codex account authentication required to read rate limits") == .auth)
+    #expect(QuotaError.classify(message: "unauthorized: 401") == .auth)
+    // 网络/代理抖动：不应建议重新登录
+    #expect(QuotaError.classify(message: "请求超时") == .network)
+    #expect(QuotaError.classify(message: "The network connection was lost") == .network)
+    #expect(QuotaError.classify(message: "进程退出（1）") == .network)
+    // 其他
+    #expect(QuotaError.classify(message: "服务未返回额度数据") == .other)
+}

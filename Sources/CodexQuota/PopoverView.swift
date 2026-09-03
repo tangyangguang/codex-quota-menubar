@@ -105,9 +105,11 @@ struct PopoverView: View {
         }
     }
 
-    /// 错误详情弹窗：完整信息可选择，右上角一键复制，登录失效可终端重登。
+    /// 错误详情弹窗：完整信息可选择，右上角一键复制；按错误类型给不同建议，
+    /// 网络错误不建议重新登录，认证错误才提供终端重登。
     @ViewBuilder
     private func errorDetailsContent(_ error: String) -> some View {
+        let kind = QuotaError.classify(message: error)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("刷新错误详情", systemImage: "exclamationmark.triangle.fill")
@@ -126,21 +128,31 @@ struct PopoverView: View {
                 .foregroundStyle(.secondary)
                 .help("复制错误信息")
             }
+            Text(guidance(for: kind))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 Text(error)
                     .font(.caption)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 130)
+            .frame(height: 110)
             HStack {
                 Spacer()
                 Button("关闭") {
                     isShowingErrorDetails = false
                 }
-                Button("在终端重新登录") {
+                Button("重试") {
                     isShowingErrorDetails = false
-                    model.startReauthentication()
+                    model.refresh()
+                }
+                if kind == .auth {
+                    Button("在终端重新登录") {
+                        isShowingErrorDetails = false
+                        model.startReauthentication()
+                    }
                 }
             }
         }
@@ -148,9 +160,24 @@ struct PopoverView: View {
         .frame(width: 330)
     }
 
-    /// 状态行上的简洁错误原因：去掉固定前缀，超长尾部截断，保证单行不撑高。
+    private func guidance(for kind: QuotaErrorKind) -> String {
+        switch kind {
+        case .network:
+            return "暂时连不上 OpenAI，通常是网络或代理（VPN）不稳定。请检查网络/代理后点重试，或等下一次自动刷新即可，不需要重新登录。"
+        case .auth:
+            return "Codex 登录态需要刷新。若你在使用代理，请先确认网络能正常访问 OpenAI（auth.openai.com）再操作，否则登录回调也会失败；网络正常后再重新登录。"
+        case .other:
+            return "读取额度失败。可先点重试，或等下一次自动刷新；反复出现时复制错误信息排查。"
+        }
+    }
+
+    /// 状态行上的简洁错误原因：按类型给出短语，去掉固定前缀，单行截断不撑高。
     private func shortError(_ message: String) -> String {
-        message.replacingOccurrences(of: "读取额度失败：", with: "")
+        switch QuotaError.classify(message: message) {
+        case .auth: return "登录态失效"
+        case .network: return "网络连接失败"
+        case .other: return message.replacingOccurrences(of: "读取额度失败：", with: "")
+        }
     }
 
     private var headerBar: some View {

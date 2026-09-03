@@ -338,6 +338,13 @@ struct QuotaSnapshot: Equatable, Sendable {
     }
 }
 
+/// 错误归类：决定错误提示该建议“检查网络”还是“重新登录”，避免把网络抖动误当登录失效。
+enum QuotaErrorKind: Sendable, Equatable {
+    case auth
+    case network
+    case other
+}
+
 enum QuotaError: LocalizedError, Sendable {
     case noCodexBinary
     /// 用户在设置中明确选择的安装已不可用（被卸载/移动/失去执行权限）。
@@ -357,5 +364,28 @@ enum QuotaError: LocalizedError, Sendable {
         case .noUsableWindow:
             return "服务未返回额度数据"
         }
+    }
+
+    var kind: QuotaErrorKind { Self.classify(message: errorDescription ?? "") }
+
+    /// 从错误文本归类。认证类错误在令牌真正失效时出现；但代理/VPN 连不上
+    /// auth.openai.com 时令牌刷新失败也会报“authentication required”，
+    /// 因此认证类提示里也会提醒先检查网络。
+    static func classify(message: String) -> QuotaErrorKind {
+        let lower = message.lowercased()
+        let authMarkers = [
+            "authentication required", "unauthorized", "invalid_token",
+            "not logged in", "login required", "credential", "authenticate",
+            "401"
+        ]
+        if authMarkers.contains(where: { lower.contains($0) }) { return .auth }
+        let networkMarkers = [
+            "timeout", "timed out", "请求超时", "connection", "network",
+            "dns", "proxy", "tls", "unreachable", "eof", "broken pipe",
+            "reset by peer", "offline", "进程退出", "i/o", "refused",
+            "not connected", "连接", "超时", "网络"
+        ]
+        if networkMarkers.contains(where: { lower.contains($0) }) { return .network }
+        return .other
     }
 }
