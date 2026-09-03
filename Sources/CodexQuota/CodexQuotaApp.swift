@@ -4,6 +4,8 @@ import SwiftUI
 extension Notification.Name {
     /// Dock 图标点击但历史窗口已不存在时，请求重新打开历史窗口。
     static let reopenHistoryWindow = Notification.Name("CodexQuota.reopenHistoryWindow")
+    /// 菜单栏浮层关闭：界面层据此复位到默认面板（如退出设置页）。
+    static let menuBarPanelDidClose = Notification.Name("CodexQuota.menuBarPanelDidClose")
 }
 
 @MainActor
@@ -44,9 +46,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct CodexQuotaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
+    @State private var isPanelPresented = false
 
     var body: some Scene {
-        MenuBarExtra {
+        MenuBarExtra(isInserted: $isPanelPresented) {
             PopoverView(model: model)
                 .onAppear {
                     model.panelDidAppear()
@@ -74,6 +77,12 @@ struct CodexQuotaApp: App {
                   ? "额度刷新异常或数据不是最新（\(model.errorMessage ?? "点击查看")）"
                   : "Codex 额度")
             .accessibilityLabel("Codex 额度 \(model.menuBarAccessibilityText)")
+            // 菜单栏按钮常驻，onChange 可靠感知浮层开关；关闭时通知界面复位。
+            .onChange(of: isPanelPresented) { _, presented in
+                if !presented {
+                    NotificationCenter.default.post(name: .menuBarPanelDidClose, object: nil)
+                }
+            }
         }
         .menuBarExtraStyle(.window)
 

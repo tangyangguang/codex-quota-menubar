@@ -106,6 +106,12 @@ struct PopoverView: View {
         }
         .padding(20)
         .frame(width: 360)
+        .onReceive(NotificationCenter.default.publisher(for: .menuBarPanelDidClose)) { _ in
+            // 浮层关闭（再次点击菜单栏图标）后复位：下次打开回到默认额度面板，
+            // 而不是停在设置页。
+            isShowingSettings = false
+            isShowingErrorDetails = false
+        }
         .onReceive(NotificationCenter.default.publisher(for: .reopenHistoryWindow)) { _ in
             showHistoryWindow()
         }
@@ -128,9 +134,6 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 10) {
             headerBar
             identityStatusCard
-            if let error = model.errorMessage {
-                errorStrip(error)
-            }
             metricSelectionSection
             bigQuota
             windowOverviewSection
@@ -140,63 +143,46 @@ struct PopoverView: View {
         }
     }
 
-    /// 固定单行错误条：点击弹出完整详情（可选择、可复制），绝不多行撑高浮层。
-    private func errorStrip(_ error: String) -> some View {
-        Button {
-            isShowingErrorDetails = true
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption2)
+    /// 错误详情弹窗：完整信息可选择复制，登录失效可一键终端重登。
+    @ViewBuilder
+    private func errorDetailsContent(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("刷新错误详情", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
+                .foregroundStyle(.orange)
+            ScrollView {
                 Text(error)
-                    .font(.caption2)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 0)
-                Image(systemName: "doc.on.doc")
-                    .font(.caption2)
+                    .font(.caption)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .foregroundStyle(.orange)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .frame(height: 18)
-        .help("点击查看并复制完整错误信息")
-        .popover(isPresented: $isShowingErrorDetails) {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("刷新错误详情", systemImage: "exclamationmark.triangle.fill")
-                    .font(.headline)
-                    .foregroundStyle(.orange)
-                ScrollView {
-                    Text(error)
-                        .font(.caption)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 130)
+            HStack {
+                Text("复制后可粘贴反馈；若为登录失效可点下方按钮重新登录")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("关闭") {
+                    isShowingErrorDetails = false
                 }
-                .frame(height: 130)
-                HStack {
-                    Text("复制后可直接粘贴反馈或排查；若为登录失效可用下方按钮重新登录")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("关闭") {
-                        isShowingErrorDetails = false
-                    }
-                    Button("在终端重新登录") {
-                        isShowingErrorDetails = false
-                        model.startReauthentication()
-                    }
-                    Button("复制错误信息") {
-                        let pasteboard = NSPasteboard.general
-                        pasteboard.clearContents()
-                        pasteboard.setString(error, forType: .string)
-                    }
+                Button("在终端重新登录") {
+                    isShowingErrorDetails = false
+                    model.startReauthentication()
+                }
+                Button("复制错误信息") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(error, forType: .string)
                 }
             }
-            .padding(14)
-            .frame(width: 330)
         }
+        .padding(14)
+        .frame(width: 330)
+    }
+
+    /// 状态行上的简洁错误原因：去掉固定前缀，超长尾部截断，保证单行不撑高。
+    private func shortError(_ message: String) -> String {
+        message.replacingOccurrences(of: "读取额度失败：", with: "")
     }
 
     private var headerBar: some View {
@@ -284,25 +270,45 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var statusLine: some View {
-        if model.errorMessage != nil {
-            Button {
-                model.refresh()
-            } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(Color.orange).frame(width: 6, height: 6)
-                    Text("刷新失败，点击重试")
+        if let error = model.errorMessage {
+            // 失败态与成功态同为固定单行：三角弹详情、原因截断、右侧重试，不换行不撑高。
+            HStack(spacing: 6) {
+                Button {
+                    isShowingErrorDetails = true
+                } label: {
+                    Image(systemName: "exclamationmark.triangle.fill")
                         .font(.caption2)
-                        .foregroundStyle(.orange)
-                    Spacer(minLength: 0)
-                    if let observedAt = model.displaySnapshot?.observedAt {
-                        Text("上次 \(Self.timeFormatter.string(from: observedAt))")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .monospacedDigit()
-                    }
                 }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .foregroundStyle(.orange)
+                .help("点击查看完整错误")
+                .popover(isPresented: $isShowingErrorDetails) {
+                    errorDetailsContent(error)
+                }
+                Text(shortError(error))
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if let observedAt = model.displaySnapshot?.observedAt {
+                    Text("上次 \(Self.timeFormatter.string(from: observedAt))")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+                Button {
+                    model.refresh()
+                } label: {
+                    Label("重试", systemImage: "arrow.clockwise")
+                        .font(.caption2)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .foregroundStyle(.tint)
+                .help("重新刷新")
             }
-            .buttonStyle(.plain)
         } else if let snapshot = model.displaySnapshot {
             HStack(spacing: 6) {
                 Circle()
