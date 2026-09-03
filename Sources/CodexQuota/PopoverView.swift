@@ -271,26 +271,28 @@ struct PopoverView: View {
     @ViewBuilder
     private var statusLine: some View {
         if let error = model.errorMessage {
-            // 失败态与成功态同为固定单行：三角弹详情、原因截断、右侧重试，不换行不撑高。
+            // 失败态与成功态同为固定单行：三角+原因整块点击弹详情、右侧重试，不换行不撑高。
             HStack(spacing: 6) {
                 Button {
                     isShowingErrorDetails = true
                 } label: {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                        Text(shortError(error))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .foregroundStyle(.orange)
                 .help("点击查看完整错误")
                 .popover(isPresented: $isShowingErrorDetails) {
                     errorDetailsContent(error)
                 }
-                Text(shortError(error))
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
                 Spacer(minLength: 0)
                 if let observedAt = model.displaySnapshot?.observedAt {
                     Text("上次 \(Self.timeFormatter.string(from: observedAt))")
