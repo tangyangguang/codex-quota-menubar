@@ -6,6 +6,7 @@ struct PopoverView: View {
     @Environment(\.openWindow) private var openWindow
     @Bindable var model: AppModel
     @State private var isShowingSettings = false
+    @State private var isShowingNetwork = false
     @State private var isConfirmingHistoryClear = false
     @State private var isShowingErrorDetails = false
 
@@ -105,7 +106,7 @@ struct PopoverView: View {
         }
     }
 
-    /// 错误详情弹窗：建议说明 + 网络诊断（测试连接）+ 原始错误；
+    /// 错误详情弹窗：建议说明 + 原始错误；网络诊断请用底部工具栏的网络按钮。
     /// 按钮按甄别后的错误类型给（网络问题不诱导登录）。
     @ViewBuilder
     private func errorDetailsContent(_ error: String) -> some View {
@@ -132,28 +133,6 @@ struct PopoverView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-
-            // 网络诊断
-            HStack {
-                Button {
-                    model.testConnection()
-                } label: {
-                    if model.isRunningConnectionTest {
-                        ProgressView().controlSize(.small)
-                        Text("正在检测…")
-                    } else {
-                        Label("测试连接", systemImage: "network")
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(model.isRunningConnectionTest)
-                Spacer()
-            }
-
-            if let report = model.connectionReport {
-                connectionReportView(report)
-            }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("原始错误")
@@ -188,73 +167,7 @@ struct PopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 360)
-        .onAppear {
-            // 打开详情时自动跑一次诊断，用户立即能看到网络/登录结论；
-            // 每次新错误会重置报告，因此不会复用旧结果。
-            if model.connectionReport == nil && !model.isRunningConnectionTest {
-                model.testConnection()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func connectionReportView(_ report: ConnectionReport) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(report.proxyDescription)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            ForEach(report.endpoints) { endpoint in
-                HStack(spacing: 6) {
-                    Text(endpoint.name)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    if endpoint.direct {
-                        Text("直连")
-                            .font(.system(size: 8))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Spacer()
-                    endpointStatus(endpoint.status)
-                }
-            }
-            HStack(spacing: 6) {
-                Text("Codex 登录")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(report.codexLoginStatus)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(report.codexLoginStatus == "未登录" ? .orange : .secondary)
-            }
-            Divider()
-            Text(report.conclusion)
-                .font(.caption2)
-                .foregroundStyle(verdictColor(report.verdict))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.03)))
-    }
-
-    @ViewBuilder
-    private func endpointStatus(_ status: EndpointProbe.Status) -> some View {
-        switch status {
-        case .testing:
-            ProgressView().controlSize(.mini)
-        case .reachable(let detail):
-            Text(detail)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.green)
-        case .unreachable(let detail):
-            Text(detail)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.orange)
-        }
-    }
-
-    private func verdictColor(_ verdict: ConnectionReport.Verdict) -> Color {
-        verdict == .ok ? .secondary : .orange
+        .frame(width: 340)
     }
 
     /// 状态行上的简洁错误原因：认证错误探测中显中性提示，定值后按类型给短语。
@@ -272,11 +185,11 @@ struct PopoverView: View {
         if model.authCheckInProgress { return "正在检测网络与登录状态，请稍候…" }
         switch model.errorKind {
         case .network:
-            return "暂时连不上 OpenAI，通常是网络或代理（VPN）不稳定。可点下方“测试连接”确认，或检查代理后重试，不需要重新登录。"
+            return "暂时连不上 OpenAI，通常是网络或代理（VPN）不稳定。可点底部工具栏的网络按钮诊断，或检查代理后重试，不需要重新登录。"
         case .auth:
             return "Codex 登录态需要刷新，且已确认 OpenAI 认证服务可达。点“重新登录”会打开终端运行 codex login，按提示在浏览器完成授权。"
         case .other, nil:
-            return "读取额度失败。可先重试；若反复出现，点“测试连接”诊断网络，或复制原始错误信息排查。"
+            return "读取额度失败。可先重试；若反复出现，点底部工具栏的网络按钮诊断，或复制原始错误信息排查。"
         }
     }
 
@@ -653,13 +566,41 @@ struct PopoverView: View {
 
 
     private var footer: some View {
-        HStack {
+        HStack(spacing: 8) {
             Button { showHistoryWindow() } label: {
                 Label("历史", systemImage: "chart.xyaxis.line")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
             .focusable(false)
+
+            // 网络诊断工具：带健康小圆点，绿=OpenAI 可达、橙=代理不通、灰=未检测。
+            Button { isShowingNetwork = true } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "network")
+                    Circle()
+                        .fill(networkDotColor)
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .focusable(false)
+            .help("网络诊断：检测代理与 OpenAI 连通性")
+            .popover(isPresented: $isShowingNetwork) {
+                NetworkPanel(
+                    model: model,
+                    onRetry: {
+                        isShowingNetwork = false
+                        model.refresh()
+                    },
+                    onRelogin: {
+                        isShowingNetwork = false
+                        model.startReauthentication()
+                    }
+                )
+            }
+
             Spacer()
             Button("退出") {
                 NSApplication.shared.terminate(nil)
@@ -668,6 +609,22 @@ struct PopoverView: View {
             .focusable(false)
             .font(.callout)
             .foregroundStyle(.secondary)
+        }
+    }
+
+    /// 底部网络按钮的健康圆点颜色：优先看完整诊断报告，否则参考刷新错误的自动甄别。
+    private var networkDotColor: Color {
+        if model.isRunningConnectionTest { return .secondary }
+        if let verdict = model.connectionReport?.verdict {
+            switch verdict {
+            case .ok, .needsLogin: return .green   // 网络本身正常（needsLogin 只是未登录）
+            case .offline, .proxyBlocked: return .orange
+            }
+        }
+        switch model.errorKind {
+        case .network: return .orange       // 自动甄别判定网络不通
+        case .auth: return .green           // 认证服务可达，只是登录态问题
+        case .other, nil: return Color.secondary.opacity(0.4)
         }
     }
 
