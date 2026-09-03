@@ -106,9 +106,9 @@ struct PopoverView: View {
         }
         .padding(20)
         .frame(width: 360)
-        .onReceive(NotificationCenter.default.publisher(for: .menuBarPanelDidClose)) { _ in
-            // 浮层关闭（再次点击菜单栏图标）后复位：下次打开回到默认额度面板，
-            // 而不是停在设置页。
+        // 浮层每次打开都会触发 onAppear（面板关闭后内容视图保活、不重建），
+        // 在此复位：下次打开回到默认额度面板，而不是停在设置页。
+        .onAppear {
             isShowingSettings = false
             isShowingErrorDetails = false
         }
