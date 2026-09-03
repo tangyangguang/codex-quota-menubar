@@ -5,7 +5,6 @@ import SwiftUI
 /// 检测中也渲染完整骨架（要测的网站列表、代理信息立即显示），结果逐项填充。
 struct NetworkPanel: View {
     let model: AppModel
-    var onRetry: () -> Void = {}
     var onRelogin: () -> Void = {}
 
     var body: some View {
@@ -17,7 +16,7 @@ struct NetworkPanel: View {
                     .font(.headline)
                 Spacer()
                 Button {
-                    model.testConnection()
+                    model.testConnection(andRefreshQuotaOnHealthy: true)
                 } label: {
                     if model.isRunningConnectionTest {
                         ProgressView().controlSize(.small)
@@ -109,9 +108,16 @@ struct NetworkPanel: View {
 
             HStack {
                 Spacer()
-                Button("重试刷新") {
-                    onRetry()
+                Button {
+                    model.testConnection(andRefreshQuotaOnHealthy: true)
+                } label: {
+                    if model.isRunningConnectionTest {
+                        Label("检测中…", systemImage: "hourglass")
+                    } else {
+                        Label("重新检测", systemImage: "arrow.clockwise")
+                    }
                 }
+                .disabled(model.isRunningConnectionTest)
                 if report.verdict == .needsLogin {
                     Button("重新登录") {
                         onRelogin()
@@ -128,7 +134,7 @@ struct NetworkPanel: View {
         .padding(14)
         .frame(width: 350)
         .onAppear {
-            // 每次打开都重新检测（testConnection 会立即给骨架，不会空白）。
+            // 每次打开自动检测一次（立即给骨架，不会空白）；自动检测不触发额度刷新。
             if !model.isRunningConnectionTest {
                 model.testConnection()
             }
@@ -215,6 +221,7 @@ struct NetworkPanel: View {
 
     private func loginColor(_ status: String) -> Color {
         if status == "未登录" { return .orange }
+        if status.hasPrefix("已登录") { return .green }
         if status == "检测中…" { return Color.secondary.opacity(0.5) }
         return .secondary
     }

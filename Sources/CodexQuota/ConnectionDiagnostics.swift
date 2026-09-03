@@ -334,22 +334,27 @@ enum ConnectionDiagnostics {
             return "未知（未找到 Codex）"
         }
         do {
+            // codex 把状态写到 stderr，stdout/stderr 合并捕获。
             let output = try await runProcess(
                 path: binary,
                 arguments: ["login", "status"],
                 timeout: 8
             )
             let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.lowercased().contains("not logged in") {
+            let lower = trimmed.lowercased()
+            if lower.contains("not logged in") {
                 return "未登录"
             }
+            if lower.contains("logged in using chatgpt") || lower.contains("logged in") {
+                return "已登录（ChatGPT）"
+            }
             if trimmed.isEmpty {
-                return "未知"
+                return "未知（无输出）"
             }
             let firstLine = trimmed.split(separator: "\n").first.map(String.init) ?? trimmed
-            return "已登录（\(firstLine)）"
+            return "未知（\(firstLine)）"
         } catch {
-            return "无法执行 codex login status"
+            return "检测失败（\(error.localizedDescription)）"
         }
     }
 
@@ -364,7 +369,8 @@ enum ConnectionDiagnostics {
             process.arguments = arguments
             let outPipe = Pipe()
             process.standardOutput = outPipe
-            process.standardError = Pipe()
+            // codex login status 等命令把结果写到 stderr，合并到同一管道一起读取。
+            process.standardError = outPipe
             let box = ProcessResultBox(continuation: continuation)
 
             process.terminationHandler = { _ in

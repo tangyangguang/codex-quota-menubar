@@ -407,8 +407,10 @@ final class AppModel {
         }
     }
 
-    /// 网络诊断：立即给骨架报告（结构完整、各项检测中），随后流式逐项填充。
-    func testConnection() {
+    /// 网络诊断：立即给骨架报告，随后流式逐项填充。
+    /// - Parameter andRefreshQuotaOnHealthy: 用户手动“重新检测”时传 true，
+    ///   检测到网络恢复后顺带刷新额度；面板打开时的自动检测不触发，避免多余刷新。
+    func testConnection(andRefreshQuotaOnHealthy: Bool = false) {
         guard !isRunningConnectionTest else { return }
         isRunningConnectionTest = true
         connectionReport = ConnectionDiagnostics.skeletonReport()
@@ -421,13 +423,20 @@ final class AppModel {
             }
             self.isRunningConnectionTest = false
             // 诊断结论同步网络可达状态（未登录不算网络问题）。
+            let healthy: Bool
             switch final.verdict {
             case .ok, .needsLogin:
                 self.networkReachable = true
+                healthy = true
             case .offline, .proxyBlocked:
                 self.networkReachable = false
+                healthy = false
             case .testing:
-                break
+                healthy = false
+            }
+            // 手动重新检测且网络恢复：立即刷新额度，让用户在面板内看到恢复结果。
+            if andRefreshQuotaOnHealthy && healthy {
+                self.refresh()
             }
         }
     }

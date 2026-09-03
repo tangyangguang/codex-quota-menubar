@@ -624,10 +624,6 @@ struct PopoverView: View {
             .popover(isPresented: $isShowingNetwork) {
                 NetworkPanel(
                     model: model,
-                    onRetry: {
-                        isShowingNetwork = false
-                        model.refresh()
-                    },
                     onRelogin: {
                         isShowingNetwork = false
                         model.startReauthentication()
