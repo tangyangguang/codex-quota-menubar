@@ -134,6 +134,20 @@ struct PopoverView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if case .running = model.reauthStatus {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("浏览器已打开，请在浏览器中完成授权，成功后会自动刷新。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else if case .failed(let message) = model.reauthStatus {
+                Text("登录未能启动：\(message)")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+            }
+
             VStack(alignment: .leading, spacing: 2) {
                 Text("原始错误")
                     .font(.caption2)

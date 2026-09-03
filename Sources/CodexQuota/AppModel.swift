@@ -786,18 +786,46 @@ final class AppModel {
     /// 真正的鉴权失败（额度接口返回 401/认证错误）时的兜底操作：
     /// 打开终端运行该安装的 codex login 走完整 OAuth。
     /// CLI 和 ChatGPT 桌面版内置的都是同一个 codex 二进制，均支持 login 子命令。
+    /// 重新登录状态：驱动 UI 反馈（浏览器是否已打开、失败原因）。
+    enum ReauthStatus: Equatable { case idle, running, failed(String) }
+    private(set) var reauthStatus: ReauthStatus = .idle
+    @ObservationIgnored private var reauthRunner: ReauthRunner?
+
+    /// 启动 `codex login`（ChatGPT OAuth）：直接后台运行，codex 会打开浏览器并
+    /// 起本地回调服务等待授权，不依赖 Terminal 自动化权限。成功后自动刷新。
     func startReauthentication() {
-        guard let installation = displaySnapshot?.installation else { return }
-        let script = """
-        tell application "Terminal"
-          activate
-          do script "\\\"\(installation.path)\\\" login"
-        end tell
-        """
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        task.arguments = ["-e", script]
-        try? task.run()
+        guard let binary = resolveCodexBinary() else {
+            reauthStatus = .failed("未找到可用的 Codex 可执行文件")
+            return
+        }
+        reauthStatus = .running
+        let runner = ReauthRunner(binary: binary)
+        reauthRunner = runner
+        runner.start { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                switch result {
+                case .success:
+                    self.reauthStatus = .idle
+                    self.refresh()
+                case .failure(let message):
+                    self.reauthStatus = .failed(message)
+                }
+            }
+        }
+    }
+
+    /// 查找要登录的 codex 二进制：用户设置所选 → 当前快照安装 → 自动探测的第一个。
+    private func resolveCodexBinary() -> String? {
+        let selected = selectedInstallationID
+        if !selected.isEmpty, FileManager.default.isExecutableFile(atPath: selected) {
+            return selected
+        }
+        if let path = displaySnapshot?.installation?.path,
+           FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        return QuotaProvider.availableInstallations().first?.path
     }
 
     private func mergeInstallation(from snapshot: QuotaSnapshot) {
@@ -888,5 +916,77 @@ final class AppModel {
         guard automaticRefreshTimer == nil else { return }
         refresh()
         scheduleAutomaticRefresh()
+    }
+}
+
+/// 后台运行 `codex login` 并收集输出：自动提取 OAuth 授权 URL 用浏览器打开，
+/// 进程退出后回调成功/失败。不依赖 Terminal 或自动化权限。
+private final class ReauthRunner: @unchecked Sendable {
+    enum Outcome { case success, failure(String) }
+
+    private let binary: String
+    private let outputLock = NSLock()
+    private var output = Data()
+    private var didOpenURL = false
+    private var process: Process?
+
+    init(binary: String) { self.binary = binary }
+
+    func start(completion: @escaping @Sendable (Outcome) -> Void) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["login"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        process.terminationHandler = { [weak self] proc in
+            guard let self else { return }
+            if proc.terminationStatus == 0 {
+                completion(.success)
+            } else {
+                let tail = String(self.snapshotOutput().suffix(300))
+                completion(.failure(tail.isEmpty
+                    ? "登录失败（退出码 \(proc.terminationStatus)）"
+                    : tail))
+            }
+        }
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let self else { return }
+            self.appendOutput(data)
+            let text = self.snapshotOutput()
+            if !self.didOpenURL, let url = Self.extractAuthURL(from: text) {
+                self.didOpenURL = true
+                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+            }
+        }
+
+        do {
+            try process.run()
+            self.process = process
+        } catch {
+            completion(.failure("无法启动 codex login：\(error.localizedDescription)"))
+        }
+    }
+
+    private func appendOutput(_ data: Data) {
+        outputLock.lock(); output.append(data); outputLock.unlock()
+    }
+
+    private func snapshotOutput() -> String {
+        outputLock.lock(); defer { outputLock.unlock() }
+        return String(decoding: output, as: UTF8.self)
+    }
+
+    /// 从输出里提取 OpenAI/ChatGPT 授权 URL（codex 通常会自己打开浏览器，这里双保险）。
+    private static func extractAuthURL(from text: String) -> URL? {
+        guard let range = text.range(of: "https://[^\\s]+", options: .regularExpression) else { return nil }
+        var raw = String(text[range])
+        raw = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,)\"'」。，"))
+        guard let url = URL(string: raw), let host = url.host,
+              host.contains("openai.com") || host.contains("chatgpt.com") else { return nil }
+        return url
     }
 }

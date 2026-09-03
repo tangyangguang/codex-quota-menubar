@@ -42,6 +42,8 @@ struct NetworkPanel: View {
                 .frame(height: 120)
             }
 
+            reauthStatusView
+
             HStack {
                 Spacer()
                 Button("重试刷新") {
@@ -61,6 +63,28 @@ struct NetworkPanel: View {
             if !model.isRunningConnectionTest {
                 model.testConnection()
             }
+        }
+    }
+
+    @ViewBuilder
+    private var reauthStatusView: some View {
+        switch model.reauthStatus {
+        case .idle:
+            EmptyView()
+        case .running:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("浏览器已打开，请在浏览器中完成 Codex 授权，授权后会自动刷新。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .failed(let message):
+            Text("登录未能启动：\(message)")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
