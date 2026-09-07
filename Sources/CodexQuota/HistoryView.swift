@@ -36,6 +36,11 @@ struct HistoryView: View {
         let accountKey: String?
     }
 
+    private struct StreamAvailability: Equatable {
+        let accountKey: String?
+        let ids: [String]
+    }
+
     private static let timestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
@@ -204,14 +209,19 @@ struct HistoryView: View {
         )) {
             await model.loadHistory(range: range)
         }
-        .onChange(of: model.historyStreams.map(\.id), initial: true) { _, ids in
-            // 可见窗口集合在三个页签（趋势/重置/原始记录）间共享：
-            // 新窗口默认全选；已消失的窗口从集合中移除。
-            let available = Set(ids)
-            if visibleStreamIDs.isEmpty {
+        .onChange(of: StreamAvailability(
+            accountKey: model.currentHistoryAccountKey,
+            ids: model.historyStreams.map(\.id)
+        ), initial: true) { oldValue, newValue in
+            // 切换账号时默认显示新账号的全部窗口；同一账号新增桶时自动纳入，
+            // 已消失的桶则移除。用户主动隐藏的既有桶保持隐藏。
+            let available = Set(newValue.ids)
+            if oldValue.accountKey != newValue.accountKey || visibleStreamIDs.isEmpty {
                 visibleStreamIDs = available
             } else {
-                visibleStreamIDs = visibleStreamIDs.intersection(available)
+                let newlyAvailable = available.subtracting(oldValue.ids)
+                visibleStreamIDs.formIntersection(available)
+                visibleStreamIDs.formUnion(newlyAvailable)
                 if visibleStreamIDs.isEmpty { visibleStreamIDs = available }
             }
         }

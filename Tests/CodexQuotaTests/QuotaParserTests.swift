@@ -339,6 +339,15 @@ func readsLiveQuotaThroughSupportedAppServer() async throws {
     #expect(window(43200, nil, "codex", .primary).cardTitle == "月")
 }
 
+@Test func displaysAllCurrentOfficialPlanTypesWithoutRawInternalNames() {
+    #expect(CodexInstallation.displayName(forPlan: "self_serve_business_prolite") == "Business Pro Lite")
+    #expect(CodexInstallation.displayName(forPlan: "enterprise_cbp_automation") == "Enterprise")
+    #expect(CodexInstallation.displayName(forPlan: "ent26") == "Enterprise")
+    #expect(CodexInstallation.displayName(forPlan: "edu_plus") == "Edu Plus")
+    #expect(CodexInstallation.displayName(forPlan: "edu_pro") == "Edu Pro")
+    #expect(CodexInstallation.displayName(forPlan: "unknown") == "未识别")
+}
+
 @Test func errorClassificationDistinguishesAuthAndNetwork() {
     // 真实 app-server 认证错误（令牌刷新失败/未登录）
     #expect(QuotaError.classify(message: "codex account authentication required to read rate limits") == .auth)

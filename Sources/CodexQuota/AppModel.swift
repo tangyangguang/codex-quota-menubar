@@ -295,9 +295,9 @@ final class AppModel {
     }
 
     func selectMetric(id: String) {
-        guard id == Self.creditsMetricID
-                || displaySnapshot?.windows.contains(where: { $0.streamID == id }) == true
-        else { return }
+        let canSelectCredits = id == Self.creditsMetricID && displaySnapshot?.credits != nil
+        let canSelectWindow = displaySnapshot?.windows.contains(where: { $0.streamID == id }) == true
+        guard canSelectCredits || canSelectWindow else { return }
         selectedMetricID = id
         persistMetricSelection()
         reloadRecentHistory()
@@ -751,30 +751,28 @@ final class AppModel {
     private func restoreMetricSelectionIfNeeded(for value: QuotaSnapshot) {
         guard let installation = value.installation else { return }
         let accountKey = HistoryAccountKey.make(for: installation)
-        guard metricSelectionAccountKey != accountKey else { return }
-        metricSelectionAccountKey = accountKey
         var selections = defaults.dictionary(
             forKey: Self.metricSelectionsDefaultsKey
         ) as? [String: String] ?? [:]
-        let stored = selections[accountKey]
-        // 持久化的 streamID 可能因服务端桶结构变化而失效：恢复时校验，
-        // 无效就清除，避免菜单栏指标按钮全部不高亮、选择永远匹配不上。
+        if metricSelectionAccountKey != accountKey {
+            metricSelectionAccountKey = accountKey
+            selectedMetricID = selections[accountKey]
+        }
+        // 每次刷新都重新校验，而不只在切换账号时校验：Credits 或某个桶可能在后续响应中消失。
+        // 此时回退到自动窗口，不能在仍有有效额度窗口时让菜单栏长期显示“--”。
         let isValid: Bool
-        switch stored {
+        switch selectedMetricID {
         case nil:
             isValid = true
         case Self.creditsMetricID:
-            isValid = true
+            isValid = value.credits != nil
         case let id?:
             isValid = value.windows.contains { $0.streamID == id }
         }
-        if isValid {
-            selectedMetricID = stored
-        } else {
-            selections.removeValue(forKey: accountKey)
-            defaults.set(selections, forKey: Self.metricSelectionsDefaultsKey)
-            selectedMetricID = nil
-        }
+        guard !isValid else { return }
+        selections.removeValue(forKey: accountKey)
+        defaults.set(selections, forKey: Self.metricSelectionsDefaultsKey)
+        selectedMetricID = nil
     }
 
     private func persistMetricSelection() {

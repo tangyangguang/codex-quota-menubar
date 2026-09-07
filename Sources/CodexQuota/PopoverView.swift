@@ -398,23 +398,26 @@ struct PopoverView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .tracking(0.5)
-                HStack(spacing: 6) {
-                    ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
-                        metricButton(
-                            id: window.streamID,
-                            title: Self.metricSelectionTitle(window, among: snapshot.displayOrderedWindows),
-                            value: "\(QuotaSnapshot.format(percent: window.remainingPercent))%",
-                            help: window.displayName
-                        )
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
+                            metricButton(
+                                id: window.streamID,
+                                title: Self.metricSelectionTitle(window, among: snapshot.displayOrderedWindows),
+                                value: "\(QuotaSnapshot.format(percent: window.remainingPercent))%",
+                                help: window.displayName
+                            )
+                        }
+                        if model.creditsShouldOfferQuickSelection {
+                            metricButton(
+                                id: AppModel.creditsMetricID,
+                                title: "Credits",
+                                value: model.displaySnapshot?.credits?.compactValueText ?? "--",
+                                help: "Credits"
+                            )
+                        }
                     }
-                    if model.creditsShouldOfferQuickSelection {
-                        metricButton(
-                            id: AppModel.creditsMetricID,
-                            title: "Credits",
-                            value: model.displaySnapshot?.credits?.compactValueText ?? "--",
-                            help: "Credits"
-                        )
-                    }
+                    .padding(.horizontal, 1)
                 }
             }
         }
@@ -447,6 +450,7 @@ struct PopoverView: View {
         }
         .buttonStyle(.plain)
         .focusable(false)
+        .frame(minWidth: 64)
         .help("菜单栏显示：\(help)")
     }
 
@@ -826,19 +830,8 @@ struct PopoverView: View {
     }
 
     private static func planDisplayName(planType: String?) -> String {
-        switch planType {
-        case "free": return "Free"
-        case "go": return "Go"
-        case "plus": return "Plus"
-        case "pro": return "Pro"
-        case "prolite": return "Pro Lite"
-        case "team": return "Team"
-        case "business", "self_serve_business_usage_based": return "Business"
-        case "enterprise", "enterprise_cbp_usage_based": return "Enterprise"
-        case "edu": return "Edu"
-        case nil, "": return "未识别"
-        default: return planType!
-        }
+        guard let planType, !planType.isEmpty else { return "未识别" }
+        return CodexInstallation.displayName(forPlan: planType)
     }
 
     /// 身份卡上的标题：`套餐 · 登录方式`。
@@ -861,9 +854,11 @@ struct PopoverView: View {
         case "pro": return .purple
         case "prolite": return .indigo
         case "team": return .orange
-        case "business", "self_serve_business_usage_based": return .orange
-        case "enterprise", "enterprise_cbp_usage_based": return .red
-        case "edu": return .green
+        case "business", "self_serve_business_usage_based", "self_serve_business_prolite":
+            return .orange
+        case "enterprise", "enterprise_cbp_usage_based", "enterprise_cbp_automation", "ent26":
+            return .red
+        case "edu", "edu_plus", "edu_pro": return .green
         default: return .gray
         }
     }

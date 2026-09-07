@@ -38,7 +38,7 @@ struct CodexInstallation: Identifiable, Equatable, Sendable {
         return "••••••"
     }
 
-    private static func displayName(forPlan plan: String) -> String {
+    static func displayName(forPlan plan: String) -> String {
         switch plan {
         case "free": return "Free"
         case "go": return "Go"
@@ -47,8 +47,13 @@ struct CodexInstallation: Identifiable, Equatable, Sendable {
         case "prolite": return "Pro Lite"
         case "team": return "Team"
         case "business", "self_serve_business_usage_based": return "Business"
-        case "enterprise", "enterprise_cbp_usage_based": return "Enterprise"
+        case "self_serve_business_prolite": return "Business Pro Lite"
+        case "enterprise", "enterprise_cbp_usage_based", "enterprise_cbp_automation", "ent26":
+            return "Enterprise"
         case "edu": return "Edu"
+        case "edu_plus": return "Edu Plus"
+        case "edu_pro": return "Edu Pro"
+        case "unknown": return "未识别"
         default: return plan
         }
     }

@@ -76,6 +76,34 @@ private func isolatedDefaults() -> UserDefaults {
 }
 
 @MainActor
+@Test func missingCreditsFallsBackToAvailableQuotaWindow() async throws {
+    let provider = DelayedQuotaProvider()
+    let defaults = isolatedDefaults()
+    let installation = CodexInstallation(
+        path: "/bin/ls",
+        displayName: "Test Codex",
+        accountEmail: "person@example.com",
+        planType: "pro",
+        accountType: "chatgpt"
+    )
+    defaults.set("/bin/ls", forKey: "selectedCodexExecutable")
+    defaults.set(
+        [HistoryAccountKey.make(for: installation): AppModel.creditsMetricID],
+        forKey: "menuBarMetricSelectionsByAccount"
+    )
+    let model = AppModel(provider: provider, defaults: defaults)
+
+    model.refresh()
+    let deadline = Date().addingTimeInterval(2)
+    while model.isRefreshing && Date() < deadline {
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+
+    #expect(model.selectedMetricID == nil)
+    #expect(model.menuBarMetricText == "80%")
+}
+
+@MainActor
 @Test func switchingAccountClearsPreviouslyDisplayedSnapshotImmediately() async throws {
     let provider = DelayedQuotaProvider()
     let defaults = isolatedDefaults()
