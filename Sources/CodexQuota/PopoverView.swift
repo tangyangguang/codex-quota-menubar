@@ -677,8 +677,22 @@ struct PopoverView: View {
 
                     Spacer()
 
-                    Text("设置")
-                        .font(.headline)
+                    let version = AppVersionInfo.current
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text("设置")
+                            .font(.headline)
+                        HStack(spacing: 4) {
+                            Text("v\(version.version) (\(version.build))")
+                                .monospacedDigit()
+                            Text("·")
+                            Text(version.revisionText)
+                                .font(.system(.caption2, design: .monospaced))
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                        .help(version.buildDate.map { "构建时间 \($0)" } ?? "未写入构建时间")
+                    }
                 }
 
                 // 账号
@@ -766,29 +780,9 @@ struct PopoverView: View {
                     }
                 }
 
-                versionFooter
             }
         }
         .frame(maxHeight: 520)
-    }
-
-    /// 版本只作为设置页底部的核验信息，不使用标题、卡片或强调字重。
-    private var versionFooter: some View {
-        let version = AppVersionInfo.current
-        return HStack(spacing: 4) {
-            Text("Codex 额度")
-            Text("v\(version.version) (\(version.build))")
-                .monospacedDigit()
-            Text("·")
-            Text(version.revisionText)
-                .font(.system(.caption2, design: .monospaced))
-        }
-        .font(.caption2)
-        .foregroundStyle(.tertiary)
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.top, 2)
-        .help(version.buildDate.map { "构建时间 \($0)" } ?? "未写入构建时间")
     }
 
     /// 设置页统一的分节容器：小标题 + 卡片式内容。
