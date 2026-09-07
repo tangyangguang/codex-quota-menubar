@@ -43,19 +43,20 @@ private actor DelayedQuotaProvider: QuotaProviding {
     func requests() -> [String?] { requestedPaths }
 }
 
-private func isolatedDefaults() -> UserDefaults {
+private func isolatedDefaults() -> (defaults: UserDefaults, suite: String) {
     let suite = "CodexQuotaTests.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     defaults.removePersistentDomain(forName: suite)
-    return defaults
+    return (defaults, suite)
 }
 
 @MainActor
 @Test func switchingAccountDuringRefreshReleasesBusyStateAndFetchesNewAccount() async throws {
     let provider = DelayedQuotaProvider()
-    let defaults = isolatedDefaults()
-    defaults.set("/bin/echo", forKey: "selectedCodexExecutable")
-    let model = AppModel(provider: provider, defaults: defaults)
+    let isolated = isolatedDefaults()
+    defer { isolated.defaults.removePersistentDomain(forName: isolated.suite) }
+    isolated.defaults.set("/bin/echo", forKey: "selectedCodexExecutable")
+    let model = AppModel(provider: provider, defaults: isolated.defaults)
 
     model.refresh()
     while await provider.requests().isEmpty {
@@ -78,7 +79,9 @@ private func isolatedDefaults() -> UserDefaults {
 @MainActor
 @Test func missingCreditsFallsBackToAvailableQuotaWindow() async throws {
     let provider = DelayedQuotaProvider()
-    let defaults = isolatedDefaults()
+    let isolated = isolatedDefaults()
+    defer { isolated.defaults.removePersistentDomain(forName: isolated.suite) }
+    let defaults = isolated.defaults
     let installation = CodexInstallation(
         path: "/bin/ls",
         displayName: "Test Codex",
@@ -106,9 +109,10 @@ private func isolatedDefaults() -> UserDefaults {
 @MainActor
 @Test func switchingAccountClearsPreviouslyDisplayedSnapshotImmediately() async throws {
     let provider = DelayedQuotaProvider()
-    let defaults = isolatedDefaults()
-    defaults.set("/bin/ls", forKey: "selectedCodexExecutable")
-    let model = AppModel(provider: provider, defaults: defaults)
+    let isolated = isolatedDefaults()
+    defer { isolated.defaults.removePersistentDomain(forName: isolated.suite) }
+    isolated.defaults.set("/bin/ls", forKey: "selectedCodexExecutable")
+    let model = AppModel(provider: provider, defaults: isolated.defaults)
 
     model.refresh()
     let deadline = Date().addingTimeInterval(2)
