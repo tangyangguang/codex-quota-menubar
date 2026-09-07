@@ -72,12 +72,16 @@ enum ConnectionDiagnostics {
         ("本机网络（百度）", "https://www.baidu.com")
     ]
 
-    /// 认证/API 任一可达即认为 OpenAI 侧网络正常；两者都不可达判定为网络问题。
-    /// 供认证错误出现时自动甄别（不跑完整诊断，快速判断）。
-    static func authServerReachable() async -> Bool {
-        async let auth = probe("https://auth.openai.com", direct: false)
-        async let api = probe("https://api.openai.com", direct: false)
-        return await [auth, api].contains { $0.0 }
+    /// 认证错误必须以认证域名自身是否可达来甄别；API 可达不能替代 auth.openai.com，
+    /// 否则“API 可达但认证域名被代理阻断”会被误报为登录失效。
+    static func authenticationServerReachable() async -> Bool {
+        await probe("https://auth.openai.com", direct: false).0
+    }
+
+    static func authenticationFailureKind(
+        authenticationServerReachable: Bool
+    ) -> QuotaErrorKind {
+        authenticationServerReachable ? .auth : .network
     }
 
     /// 检测开始前的骨架报告：结构完整、所有项目为检测中，供 UI 立即渲染。
@@ -153,21 +157,22 @@ enum ConnectionDiagnostics {
         let authOK = reachable("https://auth.openai.com")
         let apiOK = reachable("https://api.openai.com")
         let anyProxyPortDown = proxyEntries.contains { $0.portListening == false }
+        let anyProxiedEndpointOK = googleOK || authOK || apiOK
 
         let loginStatus = await codexLoginStatus(binary: codexBinary)
         let notLoggedIn = loginStatus == "未登录"
 
         let verdict: ConnectionReport.Verdict
         let conclusion: String
-        if !baselineOK {
+        if !baselineOK && !anyProxiedEndpointOK {
             verdict = .offline
-            conclusion = "本机基础网络不通（百度直连也失败）。请检查 Wi‑Fi/网线或本机网络设置，这不是代理或登录的问题。"
-        } else if !proxyEntries.isEmpty && anyProxyPortDown {
+            conclusion = "基础站点与代理站点均不可达。请检查 Wi‑Fi、网线或本机网络设置。"
+        } else if !proxyEntries.isEmpty && anyProxyPortDown && !anyProxiedEndpointOK {
             verdict = .proxyBlocked
             conclusion = "已配置系统代理，但本地代理端口没有程序监听——代理客户端（Clash/Surge 等）可能没有运行。请启动代理客户端后重试。"
-        } else if !googleOK {
+        } else if !googleOK && !authOK && !apiOK {
             verdict = .proxyBlocked
-            conclusion = "本机网络正常，但代理无法访问国外网站（Google 也不通）。节点可能失效或代理未生效，请切换节点/检查代理，不需要重新登录。"
+            conclusion = "基础网络可用，但代理站点均不可达。节点可能失效或代理未生效，请切换节点或检查代理。"
         } else if !authOK && !apiOK {
             verdict = .proxyBlocked
             conclusion = "能访问 Google 等国外网站，但无法访问 OpenAI。当前节点可能不支持 OpenAI 或被限制，请换用支持 OpenAI 的节点，不需要重新登录。"
@@ -340,22 +345,24 @@ enum ConnectionDiagnostics {
                 arguments: ["login", "status"],
                 timeout: 8
             )
-            let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lower = trimmed.lowercased()
-            if lower.contains("not logged in") {
-                return "未登录"
-            }
-            if lower.contains("logged in using chatgpt") || lower.contains("logged in") {
-                return "已登录（ChatGPT）"
-            }
-            if trimmed.isEmpty {
-                return "未知（无输出）"
-            }
-            let firstLine = trimmed.split(separator: "\n").first.map(String.init) ?? trimmed
-            return "未知（\(firstLine)）"
+            return describeCodexLoginStatus(output)
         } catch {
             return "检测失败（\(error.localizedDescription)）"
         }
+    }
+
+    static func describeCodexLoginStatus(_ output: String) -> String {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.contains("not logged in") { return "未登录" }
+        if lower.contains("logged in using chatgpt") { return "已登录（ChatGPT）" }
+        if lower.contains("logged in using an api key") || lower.contains("logged in using api key") {
+            return "已登录（API Key）"
+        }
+        if lower.contains("logged in") { return "已登录（方式未识别）" }
+        if trimmed.isEmpty { return "未知（无输出）" }
+        let firstLine = trimmed.split(separator: "\n").first.map(String.init) ?? trimmed
+        return "未知（\(firstLine)）"
     }
 
     private static func runProcess(
@@ -367,6 +374,7 @@ enum ConnectionDiagnostics {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: path)
             process.arguments = arguments
+            CodexProcessEnvironment.apply(to: process, executablePath: path)
             let outPipe = Pipe()
             process.standardOutput = outPipe
             // codex login status 等命令把结果写到 stderr，合并到同一管道一起读取。

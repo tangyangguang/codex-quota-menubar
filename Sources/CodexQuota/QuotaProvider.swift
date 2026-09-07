@@ -5,6 +5,42 @@ protocol QuotaProviding: Sendable {
     func inspectInstallations() async -> [CodexInstallation]
 }
 
+/// Finder/登录项启动的 GUI 应用通常没有 shell 配置里的 Homebrew、nvm PATH。
+/// Codex 的 npm 安装入口使用 `#!/usr/bin/env node`，因此所有 Codex 子进程统一补齐可执行文件
+/// 所在目录和常见本地 bin 目录，避免脚本存在却因找不到 Node 而启动失败。
+enum CodexProcessEnvironment {
+    static func values(
+        executablePath: String,
+        base: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var environment = base
+        let home = environment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
+        let executableDirectory = URL(fileURLWithPath: executablePath)
+            .deletingLastPathComponent().path
+        let additions = [
+            executableDirectory,
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/.local/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.asdf/shims",
+            "\(home)/.local/share/mise/shims"
+        ]
+        let existing = (environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+            .split(separator: ":")
+            .map(String.init)
+        var seen = Set<String>()
+        environment["PATH"] = (additions + existing)
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .joined(separator: ":")
+        return environment
+    }
+
+    static func apply(to process: Process, executablePath: String) {
+        process.environment = values(executablePath: executablePath)
+    }
+}
+
 struct QuotaProvider: QuotaProviding, Sendable {
     /// 锁定"首次成功的安装"用的 UserDefaults key。
     /// 锁定后，后续自动模式优先使用该安装，避免多账号场景下定时器在账号间横跳。
@@ -90,13 +126,25 @@ struct QuotaProvider: QuotaProviding, Sendable {
 
     static func availableInstallations() -> [CodexInstallation] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let paths = [
+        var paths = [
             "/Applications/ChatGPT.app/Contents/Resources/codex",
             "\(home)/Applications/ChatGPT.app/Contents/Resources/codex",
             "/opt/homebrew/bin/codex",
             "/usr/local/bin/codex",
-            "\(home)/.local/bin/codex"
+            "\(home)/.local/bin/codex",
+            "\(home)/.volta/bin/codex",
+            "\(home)/.asdf/shims/codex",
+            "\(home)/.local/share/mise/shims/codex"
         ]
+        // 终端启动时也接纳 PATH 中的安装；Finder 环境缺少这些目录时，上面的固定候选兜底。
+        paths.append(contentsOf: (ProcessInfo.processInfo.environment["PATH"] ?? "")
+            .split(separator: ":")
+            .map { "\($0)/codex" })
+        // nvm 的版本目录无法预先写死，扫描已安装版本的 bin 目录即可，不读取任何账号数据。
+        let nvmVersions = "\(home)/.nvm/versions/node"
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmVersions) {
+            paths.append(contentsOf: versions.sorted(by: >).map { "\(nvmVersions)/\($0)/bin/codex" })
+        }
         var seen = Set<String>()
         return paths.compactMap { path in
             guard seen.insert(path).inserted,
@@ -114,8 +162,18 @@ struct QuotaProvider: QuotaProviding, Sendable {
             displayName = "Codex CLI（Homebrew）"
         } else if path.hasPrefix("/usr/local/") {
             displayName = "Codex CLI（/usr/local）"
-        } else {
+        } else if path.contains("/.volta/") {
+            displayName = "Codex CLI（Volta）"
+        } else if path.contains("/.nvm/") {
+            displayName = "Codex CLI（nvm）"
+        } else if path.contains("/.asdf/") {
+            displayName = "Codex CLI（asdf）"
+        } else if path.contains("/mise/") {
+            displayName = "Codex CLI（mise）"
+        } else if path.contains("/.local/") {
             displayName = "Codex CLI（~/.local）"
+        } else {
+            displayName = "Codex CLI"
         }
         return CodexInstallation(
             path: path,
@@ -165,6 +223,7 @@ private final class AppServerOperation: @unchecked Sendable {
 
         process.executableURL = URL(fileURLWithPath: installation.path)
         process.arguments = ["app-server", "--stdio"]
+        CodexProcessEnvironment.apply(to: process, executablePath: installation.path)
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors

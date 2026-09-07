@@ -411,12 +411,14 @@ final class AppModel {
         authCheckGeneration += 1
         let generation = authCheckGeneration
         Task {
-            let reachable = await ConnectionDiagnostics.authServerReachable()
+            let reachable = await ConnectionDiagnostics.authenticationServerReachable()
             // 探测期间若已刷新成功或开启了新一轮探测，丢弃本次结果。
             guard generation == self.authCheckGeneration,
                   self.errorMessage != nil else { return }
             self.authCheckInProgress = false
-            self.errorKind = reachable ? .auth : .network
+            self.errorKind = ConnectionDiagnostics.authenticationFailureKind(
+                authenticationServerReachable: reachable
+            )
             // 认证错误下：认证服务可达说明网络正常（只是登录态问题），不可达则是网络问题。
             self.networkReachable = reachable
         }
@@ -1003,6 +1005,7 @@ private final class ReauthRunner: @unchecked Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = ["login"]
+        CodexProcessEnvironment.apply(to: process, executablePath: binary)
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
