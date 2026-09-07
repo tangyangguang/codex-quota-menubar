@@ -94,7 +94,8 @@ final class AppModel {
     /// 下一次自动刷新的计划时刻（休眠/暂停时为 nil）。UI 直接展示，不再用
     /// observedAt + 间隔倒推——刷新持续失败时倒推值会停在过去。
     private(set) var nextScheduledRefreshAt: Date?
-    private let provider = QuotaProvider()
+    private let provider: any QuotaProviding
+    private let defaults: UserDefaults
     /// 历史数据库在后台 actor 上异步打开（迁移可能扫全表，不能堵主线程）；
     /// 打开完成前的刷新会跳过历史记录，不影响额度展示。
     @ObservationIgnored private var historyStore: QuotaHistoryStore?
@@ -132,7 +133,7 @@ final class AppModel {
     var refreshInterval: RefreshInterval {
         didSet {
             guard oldValue != refreshInterval else { return }
-            UserDefaults.standard.set(refreshInterval.rawValue, forKey: Self.refreshIntervalDefaultsKey)
+            defaults.set(refreshInterval.rawValue, forKey: Self.refreshIntervalDefaultsKey)
             restartAutomaticRefresh()
         }
     }
@@ -142,17 +143,22 @@ final class AppModel {
         didSet {
             guard oldValue != selectedInstallationID else { return }
             if selectedInstallationID.isEmpty {
-                UserDefaults.standard.removeObject(forKey: Self.selectedInstallationDefaultsKey)
+                defaults.removeObject(forKey: Self.selectedInstallationDefaultsKey)
             } else {
-                UserDefaults.standard.set(
+                defaults.set(
                     selectedInstallationID,
                     forKey: Self.selectedInstallationDefaultsKey
                 )
             }
-            // 切账号后清掉上一账号的快照和历史视图，避免短暂混显。
-            UserDefaults.standard.removeObject(forKey: Self.lastHistoryAccountKeyDefaultsKey)
+            // 切账号后清掉上一账号的全部快照和历史视图，避免短暂混显。
+            defaults.removeObject(forKey: Self.lastHistoryAccountKeyDefaultsKey)
             snapshot = nil
             lastReliableSnapshot = nil
+            restoredSnapshot = nil
+            errorMessage = nil
+            errorKind = nil
+            authCheckInProgress = false
+            authCheckGeneration += 1
             historyStreams = []
             historyPoints = []
             historyResetObservations = []
@@ -180,7 +186,7 @@ final class AppModel {
     func setCompactTrendDays(_ days: Int) {
         guard days == 1 || days == 7, compactTrendDays != days else { return }
         compactTrendDays = days
-        UserDefaults.standard.set(days, forKey: Self.compactTrendDaysDefaultsKey)
+        defaults.set(days, forKey: Self.compactTrendDaysDefaultsKey)
         reloadRecentHistory()
     }
 
@@ -189,7 +195,7 @@ final class AppModel {
     var hideAccountEmail: Bool {
         didSet {
             guard oldValue != hideAccountEmail else { return }
-            UserDefaults.standard.set(hideAccountEmail, forKey: Self.hideAccountEmailDefaultsKey)
+            defaults.set(hideAccountEmail, forKey: Self.hideAccountEmailDefaultsKey)
         }
     }
 
@@ -213,25 +219,30 @@ final class AppModel {
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
     }
 
-    init() {
-        let stored = UserDefaults.standard.integer(forKey: Self.refreshIntervalDefaultsKey)
+    init(
+        provider: any QuotaProviding = QuotaProvider(),
+        defaults: UserDefaults = .standard
+    ) {
+        self.provider = provider
+        self.defaults = defaults
+        let stored = defaults.integer(forKey: Self.refreshIntervalDefaultsKey)
         refreshInterval = RefreshInterval(rawValue: stored) ?? .default
         installations = QuotaProvider.availableInstallations()
-        let storedInstallationID = UserDefaults.standard.string(
+        let storedInstallationID = defaults.string(
             forKey: Self.selectedInstallationDefaultsKey
         ) ?? ""
         // 持久化的选中安装可能已被卸载/移动：启动时校验，失效就回退自动模式，
         // 避免后续刷新一直报“未检测到 Codex”而界面看起来像没选过。
         if !storedInstallationID.isEmpty,
            !FileManager.default.isExecutableFile(atPath: storedInstallationID) {
-            UserDefaults.standard.removeObject(forKey: Self.selectedInstallationDefaultsKey)
+            defaults.removeObject(forKey: Self.selectedInstallationDefaultsKey)
             selectedInstallationID = ""
         } else {
             selectedInstallationID = storedInstallationID
         }
-        hideAccountEmail = UserDefaults.standard.bool(forKey: Self.hideAccountEmailDefaultsKey)
+        hideAccountEmail = defaults.bool(forKey: Self.hideAccountEmailDefaultsKey)
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
-        let storedTrendDays = UserDefaults.standard.integer(forKey: Self.compactTrendDaysDefaultsKey)
+        let storedTrendDays = defaults.integer(forKey: Self.compactTrendDaysDefaultsKey)
         compactTrendDays = (storedTrendDays == 1 || storedTrendDays == 7) ? storedTrendDays : 7
         selectedMetricID = nil
     }
@@ -333,6 +344,16 @@ final class AppModel {
         // 带来的持续能耗；定时器本身用 DispatchSource，休眠由睡眠通知处理。
         beginAutomaticRefreshActivity()
         Task {
+            // 无论请求成功、失败还是因账号切换被丢弃，都必须释放刷新状态并补发忙时请求。
+            // 否则 guard 提前返回会让 isRefreshing 永久停在 true。
+            defer {
+                isRefreshing = false
+                endAutomaticRefreshActivity()
+                if refreshRequestedWhileBusy {
+                    refreshRequestedWhileBusy = false
+                    refresh()
+                }
+            }
             // 请求在途时用户可能切换账号：记录发起时的选择，结果写回前校验，
             // 避免旧账号快照短暂覆盖新账号界面（busy 补发的新轮次会接管）。
             let requestedInstallation = selectedInstallationID
@@ -365,12 +386,6 @@ final class AppModel {
             } catch {
                 guard accountMatches() else { return }
                 handleRefreshError(error)
-            }
-            isRefreshing = false
-            endAutomaticRefreshActivity()
-            if refreshRequestedWhileBusy {
-                refreshRequestedWhileBusy = false
-                refresh()
             }
         }
     }
@@ -457,7 +472,7 @@ final class AppModel {
             return HistoryAccountKey.make(for: installation)
         }
         // 即使本次启动暂时离线，也允许查看上次成功账号已经落盘的历史。
-        return UserDefaults.standard.string(forKey: Self.lastHistoryAccountKeyDefaultsKey)
+        return defaults.string(forKey: Self.lastHistoryAccountKeyDefaultsKey)
     }
 
     var historyDatabaseSizeText: String {
@@ -675,7 +690,7 @@ final class AppModel {
             return
         }
         if let installation = value.installation {
-            UserDefaults.standard.set(
+            defaults.set(
                 HistoryAccountKey.make(for: installation),
                 forKey: Self.lastHistoryAccountKeyDefaultsKey
             )
@@ -736,7 +751,7 @@ final class AppModel {
         let accountKey = HistoryAccountKey.make(for: installation)
         guard metricSelectionAccountKey != accountKey else { return }
         metricSelectionAccountKey = accountKey
-        var selections = UserDefaults.standard.dictionary(
+        var selections = defaults.dictionary(
             forKey: Self.metricSelectionsDefaultsKey
         ) as? [String: String] ?? [:]
         let stored = selections[accountKey]
@@ -755,14 +770,14 @@ final class AppModel {
             selectedMetricID = stored
         } else {
             selections.removeValue(forKey: accountKey)
-            UserDefaults.standard.set(selections, forKey: Self.metricSelectionsDefaultsKey)
+            defaults.set(selections, forKey: Self.metricSelectionsDefaultsKey)
             selectedMetricID = nil
         }
     }
 
     private func persistMetricSelection() {
         guard let accountKey = metricSelectionAccountKey ?? currentHistoryAccountKey else { return }
-        var selections = UserDefaults.standard.dictionary(
+        var selections = defaults.dictionary(
             forKey: Self.metricSelectionsDefaultsKey
         ) as? [String: String] ?? [:]
         if let selectedMetricID {
@@ -770,7 +785,7 @@ final class AppModel {
         } else {
             selections.removeValue(forKey: accountKey)
         }
-        UserDefaults.standard.set(selections, forKey: Self.metricSelectionsDefaultsKey)
+        defaults.set(selections, forKey: Self.metricSelectionsDefaultsKey)
     }
 
     func startAutomaticRefresh() {
@@ -809,7 +824,7 @@ final class AppModel {
     /// 网络未通前界面先展示已有数据，实时刷新成功后自动覆盖为最新。
     private func restoreLastSnapshotAndHistory() async {
         guard let historyStore,
-              let accountKey = UserDefaults.standard.string(
+              let accountKey = defaults.string(
                 forKey: Self.lastHistoryAccountKeyDefaultsKey
               )
         else { return }

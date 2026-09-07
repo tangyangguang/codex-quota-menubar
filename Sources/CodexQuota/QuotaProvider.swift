@@ -1,6 +1,11 @@
 import Foundation
 
-struct QuotaProvider: Sendable {
+protocol QuotaProviding: Sendable {
+    func fetch(preferredExecutable: String?) async throws -> QuotaSnapshot
+    func inspectInstallations() async -> [CodexInstallation]
+}
+
+struct QuotaProvider: QuotaProviding, Sendable {
     /// 锁定"首次成功的安装"用的 UserDefaults key。
     /// 锁定后，后续自动模式优先使用该安装，避免多账号场景下定时器在账号间横跳。
     static let lockedInstallationDefaultsKey = "lockedSuccessfulInstallation"
