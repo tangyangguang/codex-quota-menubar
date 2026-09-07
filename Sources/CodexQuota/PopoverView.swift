@@ -677,7 +677,7 @@ struct PopoverView: View {
 
                     Spacer()
 
-                    Text("设置")
+                    Text("设置 · v\(AppVersionInfo.current.version)")
                         .font(.headline)
                 }
 
@@ -766,18 +766,38 @@ struct PopoverView: View {
                     }
                 }
 
-                Text("Codex 额度 v\(Self.appVersion)")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 2)
+                settingsSection(title: "版本信息") {
+                    let version = AppVersionInfo.current
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
+                        GridRow {
+                            Text("应用版本").foregroundStyle(.secondary)
+                            Text(version.versionText)
+                                .monospacedDigit()
+                                .textSelection(.enabled)
+                        }
+                        GridRow {
+                            Text("代码版本").foregroundStyle(.secondary)
+                            Text(version.revisionText)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                        }
+                        if let buildDate = version.buildDate {
+                            GridRow {
+                                Text("构建时间").foregroundStyle(.secondary)
+                                Text(buildDate)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .font(.caption)
+                    Text("代码版本与仓库提交号一致时，即为对应提交构建出的程序。")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
         .frame(maxHeight: 520)
-    }
-
-    private static var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     }
 
     /// 设置页统一的分节容器：小标题 + 卡片式内容。

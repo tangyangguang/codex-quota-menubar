@@ -27,6 +27,12 @@ cp "$binary_path" "$app_dir/Contents/MacOS/CodexQuota"
 mkdir -p "$app_dir/Contents/Resources"
 cp "$project_dir/Resources/Info.plist" "$app_dir/Contents/Info.plist"
 cp "$project_dir/Resources/AppIcon.icns" "$app_dir/Contents/Resources/AppIcon.icns"
+
+# 将实际构建来源写进应用包。设置页会显示该提交号，便于确认当前运行的是否是最新构建。
+git_revision=$(git rev-parse --short=12 HEAD 2>/dev/null || printf 'unknown')
+build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+/usr/libexec/PlistBuddy -c "Add :CodexGitRevision string $git_revision" "$app_dir/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :CodexBuildDate string $build_date" "$app_dir/Contents/Info.plist"
 chmod 755 "$app_dir/Contents/MacOS/CodexQuota"
 
 xattr -cr "$app_dir"
