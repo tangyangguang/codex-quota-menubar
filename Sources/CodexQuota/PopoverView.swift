@@ -677,7 +677,7 @@ struct PopoverView: View {
 
                     Spacer()
 
-                    Text("设置 · v\(AppVersionInfo.current.version)")
+                    Text("设置")
                         .font(.headline)
                 }
 
@@ -766,38 +766,29 @@ struct PopoverView: View {
                     }
                 }
 
-                settingsSection(title: "版本信息") {
-                    let version = AppVersionInfo.current
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
-                        GridRow {
-                            Text("应用版本").foregroundStyle(.secondary)
-                            Text(version.versionText)
-                                .monospacedDigit()
-                                .textSelection(.enabled)
-                        }
-                        GridRow {
-                            Text("代码版本").foregroundStyle(.secondary)
-                            Text(version.revisionText)
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                        }
-                        if let buildDate = version.buildDate {
-                            GridRow {
-                                Text("构建时间").foregroundStyle(.secondary)
-                                Text(buildDate)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                        }
-                    }
-                    .font(.caption)
-                    Text("代码版本与仓库提交号一致时，即为对应提交构建出的程序。")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                }
+                versionFooter
             }
         }
         .frame(maxHeight: 520)
+    }
+
+    /// 版本只作为设置页底部的核验信息，不使用标题、卡片或强调字重。
+    private var versionFooter: some View {
+        let version = AppVersionInfo.current
+        return HStack(spacing: 4) {
+            Text("Codex 额度")
+            Text("v\(version.version) (\(version.build))")
+                .monospacedDigit()
+            Text("·")
+            Text(version.revisionText)
+                .font(.system(.caption2, design: .monospaced))
+        }
+        .font(.caption2)
+        .foregroundStyle(.tertiary)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.top, 2)
+        .help(version.buildDate.map { "构建时间 \($0)" } ?? "未写入构建时间")
     }
 
     /// 设置页统一的分节容器：小标题 + 卡片式内容。
