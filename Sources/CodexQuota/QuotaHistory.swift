@@ -408,12 +408,21 @@ actor QuotaHistoryStore {
         let statement = try Self.prepare(
             db,
             sql: """
-            SELECT ws.stream_id, ws.limit_name, ws.role, ws.kind, ws.window_minutes
-            FROM window_samples ws
-            JOIN snapshots s ON s.id = ws.snapshot_id
-            WHERE s.account_key = ?
-            GROUP BY ws.stream_id
-            ORDER BY ws.window_minutes ASC, ws.stream_id ASC
+            WITH ranked AS (
+                SELECT
+                    ws.stream_id, ws.limit_name, ws.role, ws.kind, ws.window_minutes,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY ws.stream_id
+                        ORDER BY s.observed_at DESC, ws.id DESC
+                    ) AS row_number
+                FROM window_samples ws
+                JOIN snapshots s ON s.id = ws.snapshot_id
+                WHERE s.account_key = ?
+            )
+            SELECT stream_id, limit_name, role, kind, window_minutes
+            FROM ranked
+            WHERE row_number = 1
+            ORDER BY window_minutes ASC, stream_id ASC
             """
         )
         defer { sqlite3_finalize(statement) }
@@ -1008,6 +1017,12 @@ actor QuotaHistoryStore {
         try execute(
             db,
             sql: "CREATE INDEX IF NOT EXISTS samples_snapshot_stream ON window_samples(snapshot_id, stream_id)"
+        )
+        // 写入每个窗口前都要查询该 stream 的最近样本；历史长期积累后依靠此索引
+        // 避免在全部 window_samples 上反复扫描。
+        try execute(
+            db,
+            sql: "CREATE INDEX IF NOT EXISTS samples_stream_snapshot ON window_samples(stream_id, snapshot_id DESC)"
         )
         try execute(db, sql: """
             CREATE TABLE IF NOT EXISTS credit_samples(

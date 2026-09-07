@@ -24,7 +24,8 @@ private func historySnapshot(
     resetsAt: Date,
     source: QuotaSnapshot.Source = .appServer,
     email: String = "person@example.com",
-    credits: CreditsInfo? = nil
+    credits: CreditsInfo? = nil,
+    label: String = "Codex Weekly"
 ) -> QuotaSnapshot {
     QuotaSnapshot(
         windows: [
@@ -34,7 +35,7 @@ private func historySnapshot(
                 resetsAt: resetsAt,
                 kind: .weekly,
                 limitID: "codex",
-                label: "Codex Weekly",
+                label: label,
                 role: .primary
             )
         ],
@@ -225,6 +226,29 @@ private func historySnapshot(
     #expect(secondPage.samples.count == 1)
     #expect(secondPage.samples[0].observedAt == start)
     #expect(secondPage.nextCursor == nil)
+}
+
+@Test func historyStreamMetadataUsesMostRecentSample() async throws {
+    let store = try QuotaHistoryStore(databaseURL: temporaryHistoryURL())
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let first = historySnapshot(
+        observedAt: start,
+        remaining: 80,
+        resetsAt: start.addingTimeInterval(3_600),
+        label: "Old Label"
+    )
+    let second = historySnapshot(
+        observedAt: start.addingTimeInterval(30),
+        remaining: 79,
+        resetsAt: start.addingTimeInterval(3_600),
+        label: "Current Label"
+    )
+    try await store.record(snapshot: first)
+    try await store.record(snapshot: second)
+
+    let key = HistoryAccountKey.make(for: try #require(first.installation))
+    let streams = try await store.streams(accountKey: key)
+    #expect(streams.map(\.limitName) == ["Current Label"])
 }
 
 @Test func rawChartQueryKeepsMultipleSuccessfulRefreshesWithinOneSecond() async throws {

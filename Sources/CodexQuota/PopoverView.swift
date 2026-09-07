@@ -173,7 +173,7 @@ struct PopoverView: View {
                     model.refresh()
                 }
                 if model.errorKind == .auth {
-                    Button("在终端重新登录") {
+                    Button("重新登录") {
                         isShowingErrorDetails = false
                         model.startReauthentication()
                     }
@@ -212,7 +212,7 @@ struct PopoverView: View {
         case .network:
             return "暂时连不上 OpenAI，通常是网络或代理（VPN）不稳定。可点底部工具栏的网络按钮诊断，或检查代理后重试，不需要重新登录。"
         case .auth:
-            return "Codex 登录态需要刷新，且已确认 OpenAI 认证服务可达。点“重新登录”会打开终端运行 codex login，按提示在浏览器完成授权。"
+            return "Codex 登录态需要刷新，且已确认 OpenAI 认证服务可达。点“重新登录”会在后台启动 codex login，并打开浏览器完成授权。"
         case .other, nil:
             return "读取额度失败。可先重试；若反复出现，点底部工具栏的网络按钮诊断，或复制原始错误信息排查。"
         }
@@ -346,7 +346,7 @@ struct PopoverView: View {
                     .buttonStyle(.plain)
                     .focusable(false)
                     .foregroundStyle(.tint)
-                    .help("打开终端运行 codex login")
+                    .help("启动 codex login 并打开浏览器授权")
                 }
                 Button {
                     model.refresh()

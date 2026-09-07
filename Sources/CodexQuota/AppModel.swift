@@ -851,7 +851,7 @@ final class AppModel {
     }
 
     /// 真正的鉴权失败（额度接口返回 401/认证错误）时的兜底操作：
-    /// 打开终端运行该安装的 codex login 走完整 OAuth。
+    /// 后台运行该安装的 codex login 并打开浏览器走完整 OAuth。
     /// CLI 和 ChatGPT 桌面版内置的都是同一个 codex 二进制，均支持 login 子命令。
     /// 重新登录状态：驱动 UI 反馈（浏览器是否已打开、失败原因）。
     enum ReauthStatus: Equatable { case idle, running, failed(String) }
