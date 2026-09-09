@@ -201,9 +201,8 @@ struct HistoryView: View {
         .padding(18)
         .focusEffectDisabled()
         .background(NativeFocusRingSuppression())
-        // 最小高度需容纳固定头（工具栏/页签/筛选行）+ 图表与悬停栏 + 底部状态栏，
-        // 否则内容被挤压显得上下很紧；默认尺寸在 Scene 上用 980×720。
-        .frame(minWidth: 880, minHeight: 600)
+        // 保留图表和固定头尾所需空间；默认窗口为 900×600，仍可手动拉大。
+        .frame(minWidth: 820, minHeight: 560)
         .task(id: LoadRequest(
             range: range.rawValue,
             revision: model.historyRevision,
@@ -257,7 +256,8 @@ struct HistoryView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 210)
+            .labelsHidden()
+            .frame(width: 170)
             .onChange(of: dataKind) { _, value in
                 if value == .credits && section == .resets { section = .trend }
                 selectedDate = nil
@@ -269,7 +269,8 @@ struct HistoryView: View {
                 }
             }
             .pickerStyle(.segmented)
-            .frame(width: 300)
+            .labelsHidden()
+            .frame(width: 250)
         }
     }
 
