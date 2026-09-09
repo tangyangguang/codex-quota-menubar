@@ -28,16 +28,9 @@ enum QuotaPanelPresentation {
         return "\(remaining)后重置"
     }
 
-    static func resetCreditExpiryText(_ credits: ResetCreditInfo) -> String {
-        guard let expiry = credits.credits.compactMap(\.expiresAt).min() else {
-            return "未返回到期时间"
-        }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日 HH:mm"
-        let incomplete = credits.credits.count < credits.availableCount
-            || credits.credits.contains { $0.expiresAt == nil }
-        let prefix = incomplete ? "已返回详情中最早到期" : "最早到期"
-        return "\(prefix)：\(formatter.string(from: expiry))"
+    static func resetCreditCoverageText(_ credits: ResetCreditInfo) -> String? {
+        guard credits.credits.count < credits.availableCount else { return nil }
+        if credits.credits.isEmpty { return "服务未返回券详情" }
+        return "仅返回 \(credits.credits.count) 张券详情，可用总数以服务端为准。"
     }
 }

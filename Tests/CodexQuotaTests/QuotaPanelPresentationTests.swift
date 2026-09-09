@@ -21,16 +21,17 @@ import Testing
     #expect(QuotaPanelPresentation.resetText(until: now.addingTimeInterval(187_200), now: now) == "2 天 4 小时后重置")
 }
 
-@Test func panelResetCreditExpiryQualifiesPartialAndUnknownDetails() {
+@Test func panelResetCreditListQualifiesMissingAndPartialDetails() {
     let expiry = Date(timeIntervalSince1970: 1_800_000_000)
     func detail(_ id: String, _ date: Date?) -> ResetCreditDetail {
         ResetCreditDetail(id: id, resetType: "test", status: "available", title: nil,
                           description: nil, grantedAt: expiry.addingTimeInterval(-86_400), expiresAt: date)
     }
-    #expect(QuotaPanelPresentation.resetCreditExpiryText(ResetCreditInfo(availableCount: 2, credits: [])) == "未返回到期时间")
-    #expect(QuotaPanelPresentation.resetCreditExpiryText(ResetCreditInfo(availableCount: 2, credits: [detail("one", expiry)])).hasPrefix("已返回详情中最早到期："))
-    #expect(QuotaPanelPresentation.resetCreditExpiryText(ResetCreditInfo(availableCount: 2, credits: [detail("one", expiry), detail("two", nil)])).hasPrefix("已返回详情中最早到期："))
-    #expect(QuotaPanelPresentation.resetCreditExpiryText(ResetCreditInfo(availableCount: 1, credits: [detail("one", expiry)])).hasPrefix("最早到期："))
+    #expect(QuotaPanelPresentation.resetCreditCoverageText(ResetCreditInfo(availableCount: 0, credits: [])) == nil)
+    #expect(QuotaPanelPresentation.resetCreditCoverageText(ResetCreditInfo(availableCount: 2, credits: [])) == "服务未返回券详情")
+    #expect(QuotaPanelPresentation.resetCreditCoverageText(ResetCreditInfo(availableCount: 2, credits: [detail("one", expiry)])) == "仅返回 1 张券详情，可用总数以服务端为准。")
+    #expect(QuotaPanelPresentation.resetCreditCoverageText(ResetCreditInfo(availableCount: 2, credits: [detail("one", expiry), detail("two", nil)])) == nil)
+    #expect(QuotaPanelPresentation.resetCreditCoverageText(ResetCreditInfo(availableCount: 1, credits: [detail("one", expiry)])) == nil)
 }
 
 private struct PanelFixtureProvider: QuotaProviding {

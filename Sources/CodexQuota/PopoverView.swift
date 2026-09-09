@@ -73,16 +73,27 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             headerBar
             identityStatusCard
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    windowOverviewSection
-                    panelCard {
-                        trendSection
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        windowOverviewSection
+                        creditsSection
+                        panelCard {
+                            trendSection
+                        }
+                        resetCreditsSection.id("resetCredits")
                     }
-                    creditsSection
-                    resetCreditsSection
+                    .fixedSize(horizontal: false, vertical: true)
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                .scrollIndicators(.hidden)
+                .onChange(of: isShowingResetCredits) { _, expanded in
+                    if expanded {
+                        // Reveal the inline details without moving or resizing the popover itself.
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            reader.scrollTo("resetCredits", anchor: .bottom)
+                        }
+                    }
+                }
             }
             .frame(maxHeight: .infinity)
             Divider()
@@ -92,7 +103,7 @@ struct PopoverView: View {
 
     private func panelCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6, content: content)
-            .padding(8)
+            .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.045), lineWidth: 0.5))
@@ -399,7 +410,7 @@ struct PopoverView: View {
     // MARK: - 额度窗口、Credits 与重置券
 
     private var windowOverviewSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("额度窗口").font(.subheadline.weight(.semibold))
                 Spacer()
@@ -451,7 +462,7 @@ struct PopoverView: View {
                                 .frame(width: geometry.size.width * window.remainingPercent / 100)
                         }
                     }
-                    .frame(width: 72, height: 4)
+                    .frame(width: 144, height: 5)
                     Text(QuotaPanelPresentation.resetText(until: window.resetsAt))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -460,7 +471,7 @@ struct PopoverView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
@@ -488,7 +499,8 @@ struct PopoverView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.trailing)
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
@@ -500,83 +512,59 @@ struct PopoverView: View {
 
     private var resetCreditsSection: some View {
         panelCard {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("额度重置券").font(.subheadline.weight(.semibold))
-                Spacer()
+                Spacer(minLength: 0)
                 if let credits = model.displaySnapshot?.resetCredits {
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text("\(credits.availableCount)")
-                            .font(.system(size: 13, weight: .semibold))
-                            .monospacedDigit()
-                        Text("张可用").font(.caption).foregroundStyle(.secondary)
+                    Text("\(credits.availableCount) 张可用")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if !credits.credits.isEmpty {
+                        Button(isShowingResetCredits ? "收起" : "详情") {
+                            isShowingResetCredits.toggle()
+                        }
+                        .font(.caption)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("展开或收起全部已返回券的详情；仅展示，不会使用重置券")
                     }
                 }
             }
             if let credits = model.displaySnapshot?.resetCredits {
-                if credits.availableCount > 0 || !credits.credits.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(QuotaPanelPresentation.resetCreditExpiryText(credits))
-                            .font(.caption)
+                ForEach(Array(credits.credits.enumerated()), id: \.offset) { index, credit in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(credit.title ?? "重置券 \(index + 1)")
+                                .lineLimit(isShowingResetCredits ? nil : 1)
+                                .truncationMode(.middle)
+                                .help(credit.title ?? "重置券 \(index + 1)")
+                            Spacer(minLength: 0)
+                            Text(credit.expiresAt.map {
+                                "\($0.formatted(.dateTime.month(.twoDigits).day(.twoDigits))) 到期"
+                            } ?? "未返回到期时间")
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        if !credits.credits.isEmpty {
-                            Button("详情", systemImage: "chevron.right") {
-                                isShowingResetCredits = true
-                            }
-                            .font(.caption)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
                             .fixedSize()
-                            .popover(isPresented: $isShowingResetCredits) {
-                                resetCreditsDetails(credits)
-                            }
                         }
-                    }
-                }
-            } else {
-                Text("未返回重置券信息")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func resetCreditsDetails(_ credits: ResetCreditInfo) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("额度重置券").font(.headline)
-                Spacer()
-                Button("关闭") { isShowingResetCredits = false }
-                    .buttonStyle(.plain).foregroundStyle(.secondary)
-            }
-            Text("可用 \(credits.availableCount) 张 · 仅展示，不会代为使用")
-                .font(.caption).foregroundStyle(.secondary)
-            if credits.credits.count < credits.availableCount {
-                Text("服务仅返回部分详情，可用总数以服务端计数为准。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(credits.credits.enumerated()), id: \.offset) { _, credit in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(credit.title ?? "额度重置券").font(.subheadline.weight(.medium))
+                        if isShowingResetCredits {
                             if let description = credit.description, !description.isEmpty {
-                                Text(description).font(.caption).foregroundStyle(.secondary)
+                                Text(description)
                             }
                             Text("发放：\(Self.dateFormatter.string(from: credit.grantedAt))")
                             Text(credit.expiresAt.map { "到期：\(Self.dateFormatter.string(from: $0))" } ?? "未返回到期时间")
                         }
-                        .font(.caption)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        Divider()
                     }
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
                 }
+                if let notice = QuotaPanelPresentation.resetCreditCoverageText(credits) {
+                    Text(notice).font(.caption).foregroundStyle(.secondary)
+                }
+            } else {
+                Text("未返回重置券信息")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            .frame(height: min(320, CGFloat(credits.credits.count) * 120))
         }
-        .padding(16)
-        .frame(width: 350)
     }
 
     private var trendSection: some View {

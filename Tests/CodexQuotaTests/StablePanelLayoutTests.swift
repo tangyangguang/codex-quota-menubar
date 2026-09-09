@@ -23,7 +23,21 @@ import Testing
             points: points, kind: kind, title: title, days: 7, selectDays: { _ in }
         ).frame(width: 320))
         #expect(host.fittingSize.width == 320)
-        #expect(host.fittingSize.height == 182)
+        #expect(host.fittingSize.height == 174)
+    }
+}
+
+@MainActor
+@Test func compactStatusSlotFitsFullPrecisionPercentagesWithoutExcessPadding() throws {
+    _ = NSApplication.shared
+    let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+    #expect(StatusBarController.itemWidth <= 80)
+    for symbol in ["terminal", "exclamationmark.triangle.fill"] {
+        let image = try #require(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
+        for value in ["0%", "100%", "99.99%", "120.5", "∞"] {
+            let textWidth = NSAttributedString(string: value, attributes: [.font: font]).size().width
+            #expect(textWidth + image.size.width + 8 <= StatusBarController.itemWidth)
+        }
     }
 }
 
