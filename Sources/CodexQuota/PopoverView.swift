@@ -34,34 +34,6 @@ struct PopoverView: View {
         return formatter
     }()
 
-    /// 浮层趋势图的范围切换：等宽小胶囊，字号与“趋势”标签一致，不抢视觉。
-    private var compactRangePicker: some View {
-        HStack(spacing: 2) {
-            ForEach([(1, "24H"), (7, "7D")], id: \.0) { days, label in
-                let selected = model.compactTrendDays == days
-                Button {
-                    model.setCompactTrendDays(days)
-                } label: {
-                    Text(label)
-                        .font(.caption2.weight(.medium))
-                        .frame(width: 34, height: 16)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(selected ? Color.accentColor.opacity(0.18) : Color.clear)
-                        )
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .focusable(false)
-            }
-        }
-        .padding(2)
-        .background(Capsule().fill(Color.primary.opacity(0.05)))
-        .overlay(
-            Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.5)
-        )
-    }
-
     var body: some View {
         Group {
             if isShowingSettings {
@@ -74,6 +46,8 @@ struct PopoverView: View {
         .frame(width: 360)
         // 稳定阅读底色，避免背后的网页或窗口颜色透过面板干扰数字和图表。
         .background(Color(nsColor: .windowBackgroundColor))
+        // 保留键盘焦点与激活，只隐藏系统默认的粗焦点框（包含设置及子控件）。
+        .focusEffectDisabled()
         // 浮层每次打开都会触发 onAppear（面板关闭后内容视图保活、不重建），
         // 在此复位：下次打开回到默认额度面板，而不是停在设置页。
         .onAppear {
@@ -620,21 +594,16 @@ struct PopoverView: View {
         .frame(width: 350)
     }
 
-    @ViewBuilder
     private var trendSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("\(model.isDisplayingCredits ? "Credits" : (model.displayWindow?.displayName ?? "额度"))趋势")
-                    .font(.system(size: 12, weight: .medium))
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                compactRangePicker
-                    .fixedSize()
-            }
-            // 独立 Equatable 子视图：错误弹窗开合等父视图状态变化不会重建图表。
-            CompactTrendChart(points: compactTrendPoints, kind: model.isDisplayingCredits ? .credits : .percent)
-                .equatable()
-        }
+        // 选点状态和标题读数留在图表子视图内，不因移动指针重建整个额度面板。
+        CompactTrendChart(
+            points: compactTrendPoints,
+            kind: model.isDisplayingCredits ? .credits : .percent,
+            title: "\(model.isDisplayingCredits ? "Credits" : (model.displayWindow?.displayName ?? "额度"))趋势",
+            days: model.compactTrendDays,
+            selectDays: { model.setCompactTrendDays($0) }
+        )
+        .equatable()
     }
 
     private var compactTrendPoints: [CompactTrendChart.Point] {
@@ -836,6 +805,7 @@ struct PopoverView: View {
             }
         }
         .frame(height: min(settingsContentHeight, min(520, maximumContentHeight)))
+        .background(NativeFocusRingSuppression())
         .onPreferenceChange(QuotaPanelHeightKey.self) { settingsContentHeight = $0 }
     }
 

@@ -2,8 +2,8 @@ import SwiftUI
 import Charts
 
 /// 浮层里的紧凑趋势图。
-/// 独立子视图 + Equatable：父视图（PopoverView）的任何状态变化（错误弹窗开合、
-/// 刷新状态等）都不会触发 420 个点的 Chart 闭包重建；只有数据点真正变化才重绘。
+/// 标题读数和选点状态都在子视图内；父视图的错误弹窗、刷新状态等变化不会
+/// 无谓重建图表。Equatable 同时比较数据、指标标题和范围，避免控件状态过期。
 struct CompactTrendChart: View, Equatable {
     enum Kind: Equatable {
         case percent
@@ -18,13 +18,59 @@ struct CompactTrendChart: View, Equatable {
 
     let points: [Point]
     let kind: Kind
+    let title: String
+    let days: Int
+    let selectDays: (Int) -> Void
     @State private var selectedDate: Date?
 
     nonisolated static func == (lhs: CompactTrendChart, rhs: CompactTrendChart) -> Bool {
         lhs.points == rhs.points && lhs.kind == rhs.kind
+            && lhs.title == rhs.title && lhs.days == rhs.days
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if points.count >= 2, let selected = selectedPoint {
+                    Text(Self.readout(for: selected, kind: kind))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("趋势读数：\(Self.readout(for: selected, kind: kind))")
+                }
+                rangePicker.fixedSize()
+            }
+            plot
+        }
+    }
+
+    private var rangePicker: some View {
+        HStack(spacing: 2) {
+            ForEach([(1, "24H"), (7, "7D")], id: \.0) { value, label in
+                Button { selectDays(value) } label: {
+                    Text(label)
+                        .font(.caption2.weight(.medium))
+                        .frame(width: 34, height: 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(days == value ? Color.accentColor.opacity(0.18) : Color.clear)
+                        )
+                        .foregroundStyle(days == value ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(Capsule().fill(Color.primary.opacity(0.05)))
+        .overlay(Capsule().stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+    }
+
+    @ViewBuilder
+    private var plot: some View {
         if points.count >= 2 {
             let ticks = Self.tickDates(first: points.first?.date, last: points.last?.date)
             Chart {
@@ -87,20 +133,6 @@ struct CompactTrendChart: View, Equatable {
             .frame(height: 112)
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-            .overlay(alignment: .topTrailing) {
-                if let selected = selectedPoint {
-                    Text(readout(for: selected))
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule().fill(Color.primary.opacity(0.08))
-                        )
-                        .padding(8)
-                        .allowsHitTesting(false)
-                }
-            }
-            .help("移动指针查看该时刻的\(kind == .percent ? "剩余额度" : "Credits")")
         } else {
             Text(kind == .percent
                  ? "历史正在累积，成功刷新两次后显示趋势。"
@@ -113,9 +145,13 @@ struct CompactTrendChart: View, Equatable {
         }
     }
 
-    /// 悬停点：未悬停时默认最新点，与旧版行为一致。
+    /// 未选点时默认最新样本；选点时使用最近的实际观测值，不插值。
     private var selectedPoint: Point? {
-        guard let target = selectedDate else { return points.last }
+        Self.selectedPoint(in: points, at: selectedDate)
+    }
+
+    static func selectedPoint(in points: [Point], at target: Date?) -> Point? {
+        guard let target else { return points.last }
         return points.min {
             abs($0.date.timeIntervalSince(target)) < abs($1.date.timeIntervalSince(target))
         }
@@ -133,7 +169,7 @@ struct CompactTrendChart: View, Equatable {
         return HistoryChartScale.domain(values: values, focused: true)
     }
 
-    private func readout(for point: Point) -> String {
+    static func readout(for point: Point, kind: Kind) -> String {
         let time = Self.timeFormatter.string(from: point.date)
         if kind == .percent {
             return "\(time) \(QuotaSnapshot.format(percent: point.value))%"
