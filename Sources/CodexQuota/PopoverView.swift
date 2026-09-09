@@ -487,22 +487,23 @@ struct PopoverView: View {
             Button {
                 model.selectMetric(id: AppModel.creditsMetricID)
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Credits").font(.subheadline.weight(.semibold))
+                // 与额度窗口行同一套排版：12pt 名称撑满、右侧 10pt 图钉 + 13pt 数值；
+                // 图钉保留布局占位，选中态只切换显隐和背景，不改变行的尺寸。
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Credits")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "pin.fill")
-                        .font(.caption)
+                        .font(.system(size: 10))
                         .foregroundStyle(Color.accentColor)
                         .opacity(model.isDisplayingCredits ? 1 : 0)
                         .accessibilityHidden(true)
-                    Spacer(minLength: 0)
                     Text(QuotaPanelPresentation.creditsText(model.displaySnapshot?.credits))
                         .font(.system(size: 13, weight: .semibold))
                         .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.trailing)
+                        .fixedSize()
                 }
-                .padding(.vertical, 3)
-                .padding(.horizontal, 6)
+                .padding(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(RoundedRectangle(cornerRadius: 8))
             }

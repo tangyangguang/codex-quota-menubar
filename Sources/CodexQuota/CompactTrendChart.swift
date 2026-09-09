@@ -33,7 +33,10 @@ struct CompactTrendChart: View, Equatable {
             HStack(spacing: 8) {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
-                    .fixedSize(horizontal: false, vertical: true)
+                    // 单行截断：长窗口名称（如 "GPT-5.3-Codex-Spark · 周窗口趋势"）换行
+                    // 会让标题行变高，切换指标时整个浮层尺寸跟着跳动。
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 Spacer(minLength: 0)
                 if points.count >= 2, let selected = selectedPoint {
                     Text(Self.readout(for: selected, kind: kind))
@@ -139,8 +142,10 @@ struct CompactTrendChart: View, Equatable {
                  : "Credits 历史正在累积，成功刷新两次后显示趋势。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                .padding(.horizontal, 10)
+                // 与有数据时的图表容器同高（112 + 上下各 10 内边距），
+                // 切换到历史不足的指标时浮层高度不变，不产生位置跳动。
+                .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+                .padding(10)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
         }
     }

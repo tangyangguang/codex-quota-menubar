@@ -54,11 +54,20 @@ struct CodexQuotaApp: App {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "terminal")
-                Text(model.menuBarLiveText)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .frame(width: 48, alignment: .trailing)
+                // MenuBarExtra 的状态栏项目按文字自然宽度布局，frame(width:) 约束实测会被忽略
+                // （选中 Credits 等短数值时项目会缩窄，进而带动浮层锚点左右跳动）。
+                // 用一个覆盖最长常态百分比（含两位小数）的隐藏模板撑出固定宽度；
+                // 超过模板的极少数长数值在模板宽度内缩小，不截断，也不改变项目宽度。
+                ZStack(alignment: .trailing) {
+                    Text("100.0%")
+                        .monospacedDigit()
+                        .opacity(0)
+                    Text(model.menuBarLiveText)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .fixedSize()
                 // 仅在刷新失败/数据陈旧时出现，不常驻占位；悬停有说明。
                 if model.hasDataWarning {
                     Image(systemName: "exclamationmark.triangle.fill")
