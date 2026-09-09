@@ -6,7 +6,7 @@ import Network
 struct EndpointProbe: Equatable, Sendable, Identifiable {
     let name: String
     let url: String
-    /// 直连（绕过代理）还是走系统代理。基线站点直连用于判断“本机有没有网”。
+    /// 仅跳过系统代理设置；不会绕过 TUN/VPN 路由，不能据此声称物理直连。
     let direct: Bool
     var status: Status
     var id: String { url }
@@ -23,54 +23,67 @@ struct ProxyEntry: Identifiable, Equatable, Sendable {
     let label: String        // HTTP / HTTPS / SOCKS
     let host: String
     let port: Int
-    /// 本地代理端口是否有进程监听；nil = 未检测或非本机地址。
+    /// 回环地址的 TCP 连接结果；nil = 未检测或远端地址。不是代理转发能力测试。
     var portListening: Bool?
     var id: String { label }
-    var value: String { "\(host):\(port)" }
+    var value: String { host.contains(":") && !host.hasPrefix("[") ? "[\(host)]:\(port)" : "\(host):\(port)" }
+    var isLocal: Bool {
+        if ["localhost", "::1", "[::1]"].contains(host.lowercased()) { return true }
+        let octets = host.split(separator: ".")
+        return octets.count == 4 && octets.first == "127"
+            && octets.allSatisfy { Int($0).map { (0...255).contains($0) } ?? false }
+    }
 }
 
 /// 一次完整连接诊断的结果。检测过程中也会以“部分填充”的形式流式回传。
 struct ConnectionReport: Equatable, Sendable {
-    var proxyEntries: [ProxyEntry]
+    var proxy: SystemProxyConfiguration
+    var route: RouteEvidence = .checking
     var endpoints: [EndpointProbe]
     var codexLoginStatus: String
     var conclusion: String
-    /// 结论倾向：网络问题 / 需要登录 / 其他。
+    var nextStep: String = ""
     var verdict: Verdict
-    /// 是否全部检测完成（false 表示仍有项目在检测中）。
     var isComplete: Bool
+    var startedAt = Date()
+
+    /// All three target sites must respond; a successful API probe cannot hide a ChatGPT failure.
+    var serviceReachable: Bool? {
+        let states = ConnectionDiagnostics.serviceURLs.map { url in endpoints.first { $0.url == url }?.status }
+        if states.contains(where: { if case .unreachable = $0 { return true }; return false }) { return false }
+        return states.allSatisfy { $0?.isReachable == true } ? true : nil
+    }
 
     enum Verdict: Equatable, Sendable {
-        case testing       // 检测中
-        case offline       // 本机基础网络不通
-        case proxyBlocked  // 本机有网，但代理/节点无法访问目标
-        case needsLogin    // 网络正常但未登录
-        case ok            // 网络与登录都正常
+        case testing
+        case networkIssue
+        case needsLogin
+        case unconfirmed
+        case ok
     }
 }
+
+typealias ConnectionReportUpdate = @Sendable (ConnectionReport) async -> Void
+typealias ConnectionDiagnosticRunner = @Sendable (String?, @escaping ConnectionReportUpdate) async -> ConnectionReport
 
 /// 只读诊断：分层探测网络/代理/OpenAI 可达性与 Codex 登录状态。
 /// 不修改任何状态、不使用任何登录凭证，供网络面板和认证错误自动甄别共用。
 ///
-/// 国内用户普遍依赖代理访问 OpenAI，因此诊断分层：
-/// 1. 国内基线站点（百度）**直连**——判断本机基础网络；
-/// 2. 国外对照站点（Google）走**系统代理**——判断代理本身能否访问国外网站；
-/// 3. OpenAI 各域名走**系统代理**——判断节点能否访问 OpenAI；
-/// 4. 本地代理端口 TCP 探测——判断代理客户端是否在运行；
-/// 5. `codex login status`——只读本机登录态。
-/// 组合即可区分：断网 / 代理客户端未开 / 节点失效 / 节点不支持 OpenAI / 未登录。
+/// 分别展示系统代理配置、抽样路由、匿名 HTTP 响应和本机登录状态。
+/// 不把配置或路由线索冒充实际出口，不把站点探测失败直接归因于断网或代理节点。
 enum ConnectionDiagnostics {
-    /// 走系统代理探测的站点：先放一个非 OpenAI 的国外对照（Google），再放 OpenAI。
+    /// 按系统网络设置探测；没有系统代理时也可能经过 TUN/VPN。
     static let proxiedEndpoints: [(name: String, url: String)] = [
         ("Google（国外对照）", "https://www.google.com"),
         ("OpenAI 认证", "https://auth.openai.com"),
         ("OpenAI API", "https://api.openai.com"),
         ("ChatGPT", "https://chatgpt.com")
     ]
-    /// 直连基线站点（国内可直连，用于判断整机网络）。
+    /// 跳过系统代理的对照探测，不绕过 TUN/VPN，不单独用于断言整机断网。
     static let baselineEndpoints: [(name: String, url: String)] = [
-        ("本机网络（百度）", "https://www.baidu.com")
+        ("百度（网络对照）", "https://www.baidu.com")
     ]
+    static let serviceURLs = ["https://auth.openai.com", "https://api.openai.com", "https://chatgpt.com"]
 
     /// 认证错误必须以认证域名自身是否可达来甄别；API 可达不能替代 auth.openai.com，
     /// 否则“API 可达但认证域名被代理阻断”会被误报为登录失效。
@@ -88,7 +101,7 @@ enum ConnectionDiagnostics {
     static func skeletonReport() -> ConnectionReport {
         let specs = endpointSpecs()
         return ConnectionReport(
-            proxyEntries: currentProxyEntries().map { var e = $0; e.portListening = nil; return e },
+            proxy: currentProxyConfiguration(),
             endpoints: specs.map { EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing) },
             codexLoginStatus: "检测中…",
             conclusion: "正在检测网络与代理…",
@@ -101,28 +114,14 @@ enum ConnectionDiagnostics {
     /// 每完成一个项目就通过 onUpdate 回传一次部分报告，UI 可逐项填充。
     static func runFullReport(
         codexBinary: String?,
-        onUpdate: @escaping @Sendable (ConnectionReport) -> Void = { _ in }
+        onUpdate: @escaping ConnectionReportUpdate = { _ in }
     ) async -> ConnectionReport {
         let specs = endpointSpecs()
-        var probes = specs.map { EndpointProbe(name: $0.name, url: $0.url, direct: $0.direct, status: .testing) }
-        var proxyEntries = currentProxyEntries()
+        var report = skeletonReport()
+        await onUpdate(report)
+        report.route = await localRouteEvidence()
+        await onUpdate(report)
 
-        func publish(loginStatus: String, verdict: ConnectionReport.Verdict,
-                     conclusion: String, complete: Bool) {
-            onUpdate(ConnectionReport(
-                proxyEntries: proxyEntries,
-                endpoints: probes,
-                codexLoginStatus: loginStatus,
-                conclusion: conclusion,
-                verdict: verdict,
-                isComplete: complete
-            ))
-        }
-
-        publish(loginStatus: "检测中…", verdict: .testing,
-                conclusion: "正在检测网络与代理…", complete: false)
-
-        // 端点探测（并发，逐项回传）。
         await withTaskGroup(of: (Int, Bool, String).self) { group in
             for (index, spec) in specs.enumerated() {
                 group.addTask {
@@ -134,69 +133,23 @@ enum ConnectionDiagnostics {
                 }
             }
             for await (index, ok, text) in group {
-                probes[index].status = ok ? .reachable(text) : .unreachable(text)
-                publish(loginStatus: "检测中…", verdict: .testing,
-                        conclusion: "正在检测网络与代理…", complete: false)
+                report.endpoints[index].status = ok ? .reachable(text) : .unreachable(text)
+                await onUpdate(report)
             }
         }
-
-        // 本地代理端口探测（并发）。
-        for index in proxyEntries.indices {
-            let entry = proxyEntries[index]
-            let listening = await tcpPortOpen(host: entry.host, port: entry.port)
-            proxyEntries[index].portListening = listening
+        // Only connect to explicitly configured loopback ports, not arbitrary remote proxy hosts.
+        for index in report.proxy.entries.indices {
+            let entry = report.proxy.entries[index]
+            guard entry.isLocal else { continue }
+            report.proxy.entries[index].portListening = await tcpPortOpen(host: entry.host, port: entry.port)
+            await onUpdate(report)
         }
-        publish(loginStatus: "检测中…", verdict: .testing,
-                conclusion: "正在检查登录状态…", complete: false)
-
-        func reachable(_ url: String) -> Bool {
-            probes.first { $0.url == url }?.status.isReachable ?? false
-        }
-        let baselineOK = baselineEndpoints.allSatisfy { reachable($0.url) }
-        let googleOK = reachable("https://www.google.com")
-        let authOK = reachable("https://auth.openai.com")
-        let apiOK = reachable("https://api.openai.com")
-        let anyProxyPortDown = proxyEntries.contains { $0.portListening == false }
-        let anyProxiedEndpointOK = googleOK || authOK || apiOK
-
-        let loginStatus = await codexLoginStatus(binary: codexBinary)
-        let notLoggedIn = loginStatus == "未登录"
-
-        let verdict: ConnectionReport.Verdict
-        let conclusion: String
-        if !baselineOK && !anyProxiedEndpointOK {
-            verdict = .offline
-            conclusion = "基础站点与代理站点均不可达。请检查 Wi‑Fi、网线或本机网络设置。"
-        } else if !proxyEntries.isEmpty && anyProxyPortDown && !anyProxiedEndpointOK {
-            verdict = .proxyBlocked
-            conclusion = "已配置系统代理，但本地代理端口没有程序监听——代理客户端（Clash/Surge 等）可能没有运行。请启动代理客户端后重试。"
-        } else if !googleOK && !authOK && !apiOK {
-            verdict = .proxyBlocked
-            conclusion = "基础网络可用，但代理站点均不可达。节点可能失效或代理未生效，请切换节点或检查代理。"
-        } else if !authOK && !apiOK {
-            verdict = .proxyBlocked
-            conclusion = "能访问 Google 等国外网站，但无法访问 OpenAI。当前节点可能不支持 OpenAI 或被限制，请换用支持 OpenAI 的节点，不需要重新登录。"
-        } else if !authOK {
-            verdict = .proxyBlocked
-            conclusion = "OpenAI API 可达但认证服务（auth.openai.com）不可达，多为节点限制了认证域名，请切换节点后重试。"
-        } else if notLoggedIn {
-            verdict = .needsLogin
-            conclusion = "网络正常，但 Codex 当前未登录。请点“重新登录”，在浏览器完成授权。"
-        } else {
-            verdict = .ok
-            conclusion = "网络与登录状态均正常。若仍刷新失败，错误可能来自 OpenAI 服务端或 Codex 本身，请复制原始错误信息进一步排查。"
-        }
-
-        let final = ConnectionReport(
-            proxyEntries: proxyEntries,
-            endpoints: probes,
-            codexLoginStatus: loginStatus,
-            conclusion: conclusion,
-            verdict: verdict,
-            isComplete: true
-        )
-        onUpdate(final)
-        return final
+        report.conclusion = "正在检查本机登录状态…"
+        await onUpdate(report)
+        report.codexLoginStatus = await codexLoginStatus(binary: codexBinary)
+        report = assess(report)
+        await onUpdate(report)
+        return report
     }
 
     private static func endpointSpecs() -> [(name: String, url: String, direct: Bool)] {
@@ -206,35 +159,69 @@ enum ConnectionDiagnostics {
 
     // MARK: - 系统代理
 
-    /// 读取系统代理配置，按协议拆成结构化条目（同步、即时，检测开始前即可显示）。
-    private static func currentProxyEntries() -> [ProxyEntry] {
-        guard let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue(),
-              let settings = raw as? [String: Any] else {
-            return []
+    private static func currentProxyConfiguration() -> SystemProxyConfiguration {
+        let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue()
+        return SystemProxyConfiguration.parse(raw as? [String: Any])
+    }
+
+    /// Numeric local route lookup only: no DNS request, no connection to the reference address.
+    static func localRouteEvidence() async -> RouteEvidence {
+        guard let output = try? await runProcess(path: "/sbin/route", arguments: ["-n", "get", RouteEvidence.referenceAddress], timeout: 2) else {
+            return .unavailable
         }
-        var entries: [ProxyEntry] = []
-        func add(_ label: String, _ hostKey: String, _ portKey: String) {
-            if let host = settings[hostKey] as? String,
-               let port = settings[portKey] as? Int,
-               !host.isEmpty {
-                entries.append(ProxyEntry(label: label, host: host, port: port, portListening: nil))
+        return RouteEvidence.parse(output)
+    }
+
+    /// Pure interpretation of observed results, shared by production and offline regression tests.
+    static func assess(_ input: ConnectionReport) -> ConnectionReport {
+        var report = input
+        report.isComplete = true
+        guard let reachable = report.serviceReachable else {
+            report.verdict = .unconfirmed
+            report.conclusion = "目标站点尚未完成验证。"
+            report.nextStep = "请重新检测；未完成的项目不能按成功处理。"
+            return report
+        }
+        if !reachable {
+            report.verdict = .networkIssue
+            let failed = report.endpoints.filter {
+                guard serviceURLs.contains($0.url) else { return false }
+                if case .unreachable = $0.status { return true }
+                return false
+            }.map(\.name)
+            report.conclusion = "目标站点探测未通过：" + failed.joined(separator: "、") + "。"
+            if report.proxy.entries.contains(where: { $0.isLocal && $0.portListening == false }) {
+                report.nextStep = "本地代理 TCP 连接也失败，请先检查客户端端口设置；这不能证明节点失效。"
+            } else if report.route.isTunnel {
+                report.nextStep = "先查看 TUN/VPN 客户端对失败域名的规则、DNS 和连接日志，不要据此重新登录。"
+            } else {
+                report.nextStep = "检查网络、DNS 和代理/VPN 设置；仅凭这些失败不能判定断网、节点失效或登录过期。"
             }
+        } else if report.codexLoginStatus == "未登录" {
+            report.verdict = .needsLogin
+            report.conclusion = "目标站点有 HTTP 响应，但本机 Codex 显示未登录。"
+            report.nextStep = "确认选中的 Codex 安装后，可点击“重新登录”。"
+        } else if report.codexLoginStatus.hasPrefix("已登录") {
+            report.verdict = .ok
+            report.conclusion = "目标站点均有 HTTP 响应，本机 Codex 显示已登录。"
+            report.nextStep = "若额度仍刷新失败，请查看刷新错误；本检测不验证实际额度接口。"
+        } else {
+            report.verdict = .unconfirmed
+            report.conclusion = "目标站点有 HTTP 响应，但本机登录状态未确认。"
+            report.nextStep = "检查选中的 Codex 安装或重新检测，不要将未知状态当作登录失效。"
         }
-        add("HTTP", "HTTPProxy", "HTTPPort")
-        add("HTTPS", "HTTPSProxy", "HTTPSPort")
-        add("SOCKS", "SOCKSProxy", "SOCKSPort")
-        return entries
+        return report
     }
 
     // MARK: - 本地代理端口 TCP 探测
 
     private static func tcpPortOpen(host: String, port: Int, timeout: TimeInterval = 2) async -> Bool {
         await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            guard let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+            guard (1...65535).contains(port), let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
                 continuation.resume(returning: false); return
             }
             let connection = NWConnection(
-                host: NWEndpoint.Host(host),
+                host: NWEndpoint.Host(host == "[::1]" ? "::1" : host),
                 port: nwPort,
                 using: .tcp
             )
@@ -261,18 +248,22 @@ enum ConnectionDiagnostics {
 
     // MARK: - 端点探测
 
-    /// direct=true 时绕过代理直连（用于基线）；false 时遵守系统代理。
-    private static func probe(_ urlString: String, direct: Bool) async -> (Bool, String) {
-        guard let url = URL(string: urlString) else { return (false, "URL 无效") }
+    /// Anonymous requests; skipping system proxy settings does not bypass TUN/VPN routing.
+    static func probeConfiguration(direct: Bool) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 6
         configuration.timeoutIntervalForResource = 8
         configuration.waitsForConnectivity = false
-        if direct {
-            // 空代理字典 = 显式直连，不经过系统代理。
-            configuration.connectionProxyDictionary = [:]
-        }
-        let session = URLSession(configuration: configuration)
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        if direct { configuration.connectionProxyDictionary = [:] }
+        return configuration
+    }
+
+    private static func probe(_ urlString: String, direct: Bool) async -> (Bool, String) {
+        guard let url = URL(string: urlString) else { return (false, "URL 无效") }
+        let session = URLSession(configuration: probeConfiguration(direct: direct))
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
@@ -295,11 +286,7 @@ enum ConnectionDiagnostics {
     }
 
     private static func probeGet(_ url: URL, direct: Bool) async -> (Bool, String) {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 6
-        configuration.timeoutIntervalForResource = 8
-        if direct { configuration.connectionProxyDictionary = [:] }
-        let session = URLSession(configuration: configuration)
+        let session = URLSession(configuration: probeConfiguration(direct: direct))
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -354,15 +341,14 @@ enum ConnectionDiagnostics {
     static func describeCodexLoginStatus(_ output: String) -> String {
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
-        if lower.contains("not logged in") { return "未登录" }
-        if lower.contains("logged in using chatgpt") { return "已登录（ChatGPT）" }
-        if lower.contains("logged in using an api key") || lower.contains("logged in using api key") {
+        if lower.hasPrefix("not logged in") { return "未登录" }
+        if lower.hasPrefix("logged in using chatgpt") { return "已登录（ChatGPT）" }
+        if lower.hasPrefix("logged in using an api key") || lower.hasPrefix("logged in using api key") {
             return "已登录（API Key）"
         }
-        if lower.contains("logged in") { return "已登录（方式未识别）" }
+        if lower.hasPrefix("logged in") { return "已登录（方式未识别）" }
         if trimmed.isEmpty { return "未知（无输出）" }
-        let firstLine = trimmed.split(separator: "\n").first.map(String.init) ?? trimmed
-        return "未知（\(firstLine)）"
+        return "未知（无法识别输出）"
     }
 
     private static func runProcess(

@@ -598,7 +598,7 @@ struct PopoverView: View {
             .controlSize(.small)
             .focusable(false)
 
-            // 网络诊断工具：带健康小圆点，绿=OpenAI 可达、橙=代理不通、灰=未检测。
+            // 网络诊断工具：绿=已验证可达，橙=网络请求/目标探测失败，灰=未确认。
             Button { isShowingNetwork = true } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "network")
@@ -634,7 +634,7 @@ struct PopoverView: View {
     }
 
     /// 底部网络按钮的健康圆点：由每次刷新结果与诊断结论驱动。
-    /// 绿=可达 OpenAI，橙=网络/代理不通，灰=启动首轮刷新前未知。
+    /// 可达性与登录状态分开；橙色不直接意味着代理节点故障。
     private var networkDotColor: Color {
         switch model.networkReachable {
         case .some(true): return .green

@@ -51,6 +51,7 @@ final class AppModel {
     /// 详情弹窗里的连接诊断报告与运行状态。
     private(set) var connectionReport: ConnectionReport?
     private(set) var isRunningConnectionTest = false
+    @ObservationIgnored private var connectionTestGeneration = 0
     /// 网络是否可达 OpenAI：由每次刷新结果与诊断结论驱动，供底部圆点显示。
     /// nil = 还未知（启动首轮刷新前，灰色）；true/false = 绿/橙。
     private(set) var networkReachable: Bool?
@@ -95,6 +96,7 @@ final class AppModel {
     /// observedAt + 间隔倒推——刷新持续失败时倒推值会停在过去。
     private(set) var nextScheduledRefreshAt: Date?
     private let provider: any QuotaProviding
+    private let diagnoseConnection: ConnectionDiagnosticRunner
     private let defaults: UserDefaults
     /// 历史数据库在后台 actor 上异步打开（迁移可能扫全表，不能堵主线程）；
     /// 打开完成前的刷新会跳过历史记录，不影响额度展示。
@@ -157,6 +159,10 @@ final class AppModel {
             restoredSnapshot = nil
             errorMessage = nil
             errorKind = nil
+            connectionReport = nil
+            connectionTestGeneration += 1
+            isRunningConnectionTest = false
+            networkReachable = nil
             authCheckInProgress = false
             authCheckGeneration += 1
             historyStreams = []
@@ -221,9 +227,13 @@ final class AppModel {
 
     init(
         provider: any QuotaProviding = QuotaProvider(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        diagnoseConnection: @escaping ConnectionDiagnosticRunner = { binary, update in
+            await ConnectionDiagnostics.runFullReport(codexBinary: binary, onUpdate: update)
+        }
     ) {
         self.provider = provider
+        self.diagnoseConnection = diagnoseConnection
         self.defaults = defaults
         let stored = defaults.integer(forKey: Self.refreshIntervalDefaultsKey)
         refreshInterval = RefreshInterval(rawValue: stored) ?? .default
@@ -396,7 +406,7 @@ final class AppModel {
     private func handleRefreshError(_ error: Error) {
         let message = error.localizedDescription
         errorMessage = message
-        connectionReport = nil
+        // 保留带时间的诊断证据；额度刷新失败并不代表又开始了一次诊断。
         let classified = QuotaError.classify(message: message)
         guard classified == .auth else {
             errorKind = classified
@@ -426,33 +436,28 @@ final class AppModel {
 
     /// 网络诊断：立即给骨架报告，随后流式逐项填充。
     /// - Parameter andRefreshQuotaOnHealthy: 用户手动“重新检测”时传 true，
-    ///   检测到网络恢复后顺带刷新额度；面板打开时的自动检测不触发，避免多余刷新。
+    ///   目标站点均有响应且本机确认已登录后顺带刷新额度；自动检测不触发。
     func testConnection(andRefreshQuotaOnHealthy: Bool = false) {
         guard !isRunningConnectionTest else { return }
         isRunningConnectionTest = true
+        connectionTestGeneration += 1
+        let generation = connectionTestGeneration
         connectionReport = ConnectionDiagnostics.skeletonReport()
         let binary = currentCodexBinary
         Task {
-            let final = await ConnectionDiagnostics.runFullReport(codexBinary: binary) { partial in
-                Task { @MainActor in
+            let final = await diagnoseConnection(binary) { partial in
+                await MainActor.run {
+                    guard self.connectionTestGeneration == generation else { return }
                     self.connectionReport = partial
                 }
             }
+            guard self.connectionTestGeneration == generation else { return }
+            self.connectionReport = final
             self.isRunningConnectionTest = false
-            // 诊断结论同步网络可达状态（未登录不算网络问题）。
-            let healthy: Bool
-            switch final.verdict {
-            case .ok, .needsLogin:
-                self.networkReachable = true
-                healthy = true
-            case .offline, .proxyBlocked:
-                self.networkReachable = false
-                healthy = false
-            case .testing:
-                healthy = false
-            }
-            // 手动重新检测且网络恢复：立即刷新额度，让用户在面板内看到恢复结果。
-            if andRefreshQuotaOnHealthy && healthy {
+            // Reachability is independent of whether login status was known or confirmed.
+            self.networkReachable = final.serviceReachable
+            // Do not issue a quota request when the local CLI is known to be logged out or unconfirmed.
+            if andRefreshQuotaOnHealthy && final.verdict == .ok {
                 self.refresh()
             }
         }
