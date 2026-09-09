@@ -9,6 +9,9 @@ struct PopoverView: View {
     @State private var isShowingNetwork = false
     @State private var isConfirmingHistoryClear = false
     @State private var isShowingErrorDetails = false
+    @State private var isShowingResetCredits = false
+    @State private var contentHeight: CGFloat = 600
+    @State private var settingsContentHeight: CGFloat = 360
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -67,13 +70,17 @@ struct PopoverView: View {
                 mainView
             }
         }
-        .padding(20)
-        .frame(width: 360)
+        .padding(16)
+        .frame(width: 390)
+        // 稳定阅读底色，避免背后的网页或窗口颜色透过面板干扰数字和图表。
+        .background(Color(nsColor: .windowBackgroundColor))
         // 浮层每次打开都会触发 onAppear（面板关闭后内容视图保活、不重建），
         // 在此复位：下次打开回到默认额度面板，而不是停在设置页。
         .onAppear {
             isShowingSettings = false
             isShowingErrorDetails = false
+            isShowingResetCredits = false
+            isShowingNetwork = false
         }
         .onReceive(NotificationCenter.default.publisher(for: .reopenHistoryWindow)) { _ in
             showHistoryWindow()
@@ -94,16 +101,43 @@ struct PopoverView: View {
     // MARK: - 主页面
 
     private var mainView: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             headerBar
             identityStatusCard
-            metricSelectionSection
-            bigQuota
-            windowOverviewSection
-            trendSection
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    windowOverviewSection
+                    panelCard {
+                        trendSection
+                    }
+                    creditsSection
+                    resetCreditsSection
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    GeometryReader { geometry in
+                        Color.clear.preference(key: QuotaPanelHeightKey.self, value: geometry.size.height)
+                    }
+                }
+            }
+            .frame(height: min(contentHeight, maximumContentHeight))
+            .onPreferenceChange(QuotaPanelHeightKey.self) { contentHeight = $0 }
             Divider()
             footer
         }
+    }
+
+    private var maximumContentHeight: CGFloat {
+        // 预留菜单栏、面板头尾与屏幕边距；内容少时按自然高度展示。
+        max(240, min(720, (NSScreen.main?.visibleFrame.height ?? 850) - 170))
+    }
+
+    private func panelCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10, content: content)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.045), lineWidth: 0.5))
     }
 
     /// 错误详情弹窗：建议说明 + 原始错误；网络诊断请用底部工具栏的网络按钮。
@@ -228,10 +262,24 @@ struct PopoverView: View {
                     .font(.headline)
             }
             Spacer()
-            if model.isRefreshing {
-                ProgressView()
-                    .controlSize(.small)
+            Button {
+                model.refresh()
+            } label: {
+                ZStack {
+                    Image(systemName: "arrow.clockwise")
+                        .opacity(model.isRefreshing ? 0 : 1)
+                    if model.isRefreshing {
+                        ProgressView().controlSize(.mini)
+                    }
+                }
+                .frame(width: 22, height: 22)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(model.isRefreshing)
+            .foregroundStyle(.secondary)
+            .help("刷新额度")
+            .accessibilityLabel("刷新额度")
             Button {
                 model.hideAccountEmail.toggle()
             } label: {
@@ -367,16 +415,16 @@ struct PopoverView: View {
                 Text(snapshot.source.rawValue)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                Text("更新 \(Self.timeFormatter.string(from: snapshot.observedAt))")
+                Text("· \(Self.timeAgo(snapshot.observedAt))更新")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .help("数据时间：\(snapshot.observedAt.formatted(date: .numeric, time: .standard))")
                 Spacer(minLength: 0)
                 if let next = model.nextScheduledRefreshAt {
-                    Text("下次 \(Self.nextRefreshFormatter.string(from: next))")
+                    Text("自动刷新")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .help("更新于 \(Self.timeFormatter.string(from: snapshot.observedAt)) · 下次 \(Self.nextRefreshFormatter.string(from: next))")
                 }
             }
         } else {
@@ -390,199 +438,217 @@ struct PopoverView: View {
         }
     }
 
-    @ViewBuilder
-    private var metricSelectionSection: some View {
-        if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("菜单栏显示")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .tracking(0.5)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
-                            metricButton(
-                                id: window.streamID,
-                                title: Self.metricSelectionTitle(window, among: snapshot.displayOrderedWindows),
-                                value: "\(QuotaSnapshot.format(percent: window.remainingPercent))%",
-                                help: window.displayName
-                            )
-                        }
-                        if model.creditsShouldOfferQuickSelection {
-                            metricButton(
-                                id: AppModel.creditsMetricID,
-                                title: "Credits",
-                                value: model.displaySnapshot?.credits?.compactValueText ?? "--",
-                                help: "Credits"
-                            )
-                        }
-                    }
-                    .padding(.horizontal, 1)
-                }
-            }
-        }
-    }
+    // MARK: - 额度窗口、Credits 与重置券
 
-    private func metricButton(id: String, title: String, value: String, help: String) -> some View {
-        let isSelected = model.selectedMetricID == id
-            || (model.selectedMetricID == nil && id == model.displayWindow?.streamID)
-        return Button {
-            model.selectMetric(id: id)
-        } label: {
-            VStack(spacing: 1) {
-                Text(title)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(value).fontWeight(.semibold).monospacedDigit().lineLimit(1)
+    private var windowOverviewSection: some View {
+        panelCard {
+            HStack {
+                Text("额度窗口").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("剩余额度").font(.caption).foregroundStyle(.secondary)
             }
-            .font(.caption)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
-            .padding(.horizontal, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(isSelected ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(isSelected ? Color.accentColor.opacity(0.35) : Color.clear)
-            )
-        }
-        .buttonStyle(.plain)
-        .focusable(false)
-        .frame(minWidth: 64)
-        .help("菜单栏显示：\(help)")
-    }
-
-    @ViewBuilder
-    private var bigQuota: some View {
-        if model.isDisplayingCredits {
-            VStack(alignment: .leading, spacing: 2) {
-                if let credits = model.displaySnapshot?.credits {
-                    if let balance = credits.numericBalance {
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text(QuotaSnapshot.format(percent: balance))
-                                .font(.system(size: 56, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                            Text("Credits")
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text(credits.compactValueText)
-                            .font(.system(size: 36, weight: .semibold, design: .rounded))
+            if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
+                        quotaRow(window)
                     }
-                } else {
-                    Text("--")
-                        .font(.system(size: 56, weight: .semibold, design: .rounded))
                 }
-                if let window = model.displayWindow {
-                    Text("\(window.displayName)剩余 \(QuotaSnapshot.format(percent: window.remainingPercent))%")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(height: 88, alignment: .topLeading)
-        } else if let window = model.displayWindow {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(QuotaSnapshot.format(percent: window.remainingPercent))
-                        .font(.system(size: 56, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    Text("%")
-                        .font(.title2)
-                        .foregroundStyle(.secondary)
-                }
-                Text("\(WindowKindDisplay.subtitle(for: window)) · \(Self.timeRemaining(until: window.resetsAt))后重置")
+            } else {
+                Text(model.isRefreshing ? "正在读取额度…" : "暂无额度数据")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .padding(.vertical, 18)
             }
-            .frame(height: 88, alignment: .topLeading)
-        } else if model.isRefreshing {
-            Text("正在读取额度…")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(height: 88, alignment: .leading)
-        } else {
-            Text("暂无额度数据")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(height: 88, alignment: .leading)
         }
     }
 
-    // MARK: - 窗口与重置券
-
-    /// 全部额度窗口一览：无标题、行距收紧；重置券压缩为最后一行。
-    @ViewBuilder
-    private var windowOverviewSection: some View {
-        if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-                ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(window.displayName)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer(minLength: 8)
-                        Text("\(QuotaSnapshot.format(percent: window.remainingPercent))%")
-                            .fontWeight(window.streamID == model.displayWindow?.streamID ? .semibold : .regular)
-                            .monospacedDigit()
-                        Text(Self.timeRemaining(until: window.resetsAt))
-                            .foregroundStyle(.tertiary)
-                            .frame(width: 88, alignment: .trailing)
-                            .lineLimit(1)
+    private func quotaRow(_ window: RateWindow) -> some View {
+        let selected = !model.isDisplayingCredits && window.streamID == model.displayWindow?.streamID
+        return Button {
+            model.selectMetric(id: window.streamID)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if let label = window.label, !label.isEmpty {
+                            Text(label)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(window.kind.displayName(windowMinutes: window.windowMinutes))
+                            .font(.system(size: 13, weight: .medium))
                     }
-                    .font(.system(size: 12))
-                    .help("\(Self.dateFormatter.string(from: window.resetsAt)) 重置 · \(Self.windowLengthText(minutes: window.windowMinutes))")
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Credits")
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    Text(snapshot.credits?.displayText ?? "—")
-                        .fontWeight(model.isDisplayingCredits ? .semibold : .regular)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Text("\(QuotaSnapshot.format(percent: window.remainingPercent))%")
+                        .font(.system(size: 20, weight: .semibold, design: .rounded))
                         .monospacedDigit()
+                        .fixedSize()
                 }
-                .font(.system(size: 12))
-                .help("Codex 服务返回的 Credits.balance；没有币种信息，不代表特定货币")
-                if let credits = snapshot.resetCredits, credits.availableCount > 0 {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("额度重置券")
-                            .foregroundStyle(.secondary)
-                        Spacer(minLength: 8)
-                        Text(resetCreditsText(credits))
-                            .foregroundStyle(.tertiary)
-                            .monospacedDigit()
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.accentColor.opacity(0.10))
+                        Capsule().fill(Color.accentColor.opacity(selected ? 0.9 : 0.55))
+                            .frame(width: geometry.size.width * window.remainingPercent / 100)
                     }
-                    .font(.system(size: 12))
-                    .help(credits.credits.count < credits.availableCount
-                          ? "服务仅返回了部分详情，可用总数以服务端计数为准"
-                          : "可用额度重置券，应用只读展示，不会代为使用")
                 }
+                .frame(height: 5)
+                HStack(spacing: 6) {
+                    Text(QuotaPanelPresentation.resetText(until: window.resetsAt))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "pin.fill")
+                        .foregroundStyle(Color.accentColor)
+                        .opacity(selected ? 1 : 0)
+                        .accessibilityHidden(true)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(QuotaMetricButtonStyle(selected: selected))
+        .help("\(Self.dateFormatter.string(from: window.resetsAt)) 重置 · 点击同步切换菜单栏和趋势")
+        .accessibilityValue(selected ? "菜单栏和趋势当前显示此窗口" : "")
+    }
+
+    private var creditsSection: some View {
+        panelCard {
+            Button {
+                model.selectMetric(id: AppModel.creditsMetricID)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Credits").font(.subheadline.weight(.semibold))
+                    Image(systemName: "pin.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                        .opacity(model.isDisplayingCredits ? 1 : 0)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                    Text(QuotaPanelPresentation.creditsText(model.displaySnapshot?.credits))
+                        .font(.system(
+                            size: model.displaySnapshot?.credits?.numericBalance != nil ? 22 : 14,
+                            weight: .semibold, design: .rounded
+                        ))
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.trailing)
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(RoundedRectangle(cornerRadius: 8))
+            }
+            .buttonStyle(QuotaMetricButtonStyle(selected: model.isDisplayingCredits))
+            .disabled(model.displaySnapshot?.credits == nil)
+            .help("Credits 不代表特定货币；点击同步切换菜单栏和趋势")
+            .accessibilityValue(model.isDisplayingCredits ? "菜单栏和趋势当前显示 Credits" : "")
+        }
+    }
+
+    private var resetCreditsSection: some View {
+        panelCard {
+            HStack(alignment: .firstTextBaseline) {
+                Text("额度重置券").font(.subheadline.weight(.semibold))
+                Spacer()
+                if let credits = model.displaySnapshot?.resetCredits {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text("\(credits.availableCount)")
+                            .font(.system(size: 22, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                        Text("张可用").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let credits = model.displaySnapshot?.resetCredits {
+                if credits.availableCount > 0 || !credits.credits.isEmpty {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(QuotaPanelPresentation.resetCreditExpiryText(credits))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        if !credits.credits.isEmpty {
+                            Button("详情", systemImage: "chevron.right") {
+                                isShowingResetCredits = true
+                            }
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                            .fixedSize()
+                            .popover(isPresented: $isShowingResetCredits) {
+                                resetCreditsDetails(credits)
+                            }
+                        }
+                    }
+                }
+            } else {
+                Text("未返回重置券信息")
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
     }
 
-    private func resetCreditsText(_ credits: ResetCreditInfo) -> String {
-        if let expiry = credits.credits.compactMap(\.expiresAt).min() {
-            return "\(credits.availableCount) 张 · \(Self.dateFormatter.string(from: expiry))到期"
+    private func resetCreditsDetails(_ credits: ResetCreditInfo) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("额度重置券").font(.headline)
+                Spacer()
+                Button("关闭") { isShowingResetCredits = false }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            Text("可用 \(credits.availableCount) 张 · 仅展示，不会代为使用")
+                .font(.caption).foregroundStyle(.secondary)
+            if credits.credits.count < credits.availableCount {
+                Text("服务仅返回部分详情，可用总数以服务端计数为准。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(credits.credits.enumerated()), id: \.offset) { _, credit in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(credit.title ?? "额度重置券").font(.subheadline.weight(.medium))
+                            if let description = credit.description, !description.isEmpty {
+                                Text(description).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text("发放：\(Self.dateFormatter.string(from: credit.grantedAt))")
+                            Text(credit.expiresAt.map { "到期：\(Self.dateFormatter.string(from: $0))" } ?? "未返回到期时间")
+                        }
+                        .font(.caption)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        Divider()
+                    }
+                }
+            }
+            .frame(height: min(320, CGFloat(credits.credits.count) * 120))
         }
-        return "\(credits.availableCount) 张"
+        .padding(16)
+        .frame(width: 350)
     }
 
     @ViewBuilder
     private var trendSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(model.isDisplayingCredits ? "Credits 趋势" : "趋势")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .tracking(0.5)
-                compactRangePicker
+                Text("历史趋势")
+                    .font(.subheadline.weight(.semibold))
                 Spacer()
+                compactRangePicker
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text(model.isDisplayingCredits ? "Credits" : (model.displayWindow?.displayName ?? "额度窗口"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("完整历史", systemImage: "arrow.up.right") { showHistoryWindow() }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                    .fixedSize()
             }
             // 独立 Equatable 子视图：错误弹窗开合等父视图状态变化不会重建图表。
             CompactTrendChart(points: compactTrendPoints, kind: model.isDisplayingCredits ? .credits : .percent)
@@ -781,8 +847,15 @@ struct PopoverView: View {
                 }
 
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: QuotaPanelHeightKey.self, value: geometry.size.height)
+                }
+            }
         }
-        .frame(maxHeight: 520)
+        .frame(height: min(settingsContentHeight, min(520, maximumContentHeight)))
+        .onPreferenceChange(QuotaPanelHeightKey.self) { settingsContentHeight = $0 }
     }
 
     /// 设置页统一的分节容器：小标题 + 卡片式内容。
@@ -868,41 +941,38 @@ struct PopoverView: View {
         }
     }
 
-    private static func metricSelectionTitle(_ window: RateWindow, among windows: [RateWindow]) -> String {
-        // 主额度只显周期；模型桶显“模型·周期”。重名（多桶缩写冲突）时回退完整名称。
-        let title = window.cardTitle
-        let hasDuplicate = windows.filter { $0.cardTitle == title }.count > 1
-        return hasDuplicate ? window.displayName : title
-    }
+}
 
-    private static func timeRemaining(until date: Date, now: Date = Date()) -> String {
-        let seconds = max(0, Int(date.timeIntervalSince(now)))
-        let days = seconds / 86_400
-        let hours = (seconds % 86_400) / 3_600
-        let minutes = (seconds % 3_600) / 60
-        if days > 0 { return hours > 0 ? "\(days) 天 \(hours) 小时" : "\(days) 天" }
-        if hours > 0 { return minutes > 0 ? "\(hours) 小时 \(minutes) 分" : "\(hours) 小时" }
-        if minutes > 0 { return "\(minutes) 分钟" }
-        return "不到 1 分钟"
-    }
-
-    private static func windowLengthText(minutes: Double) -> String {
-        if minutes <= 0 { return "未知" }
-        let days = minutes / (24 * 60)
-        if abs(days - days.rounded()) < 0.05 {
-            return "\(Int(days.rounded())) 天"
-        }
-        let hours = minutes / 60
-        if abs(hours - hours.rounded()) < 0.05 {
-            return "\(Int(hours.rounded())) 小时"
-        }
-        return String(format: "%.0f 分钟", minutes)
+private struct QuotaPanelHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
-enum WindowKindDisplay {
-    /// 大数字下方同时显示服务端名称和实际周期，不暴露 primary / secondary 协议槽位。
-    static func subtitle(for window: RateWindow) -> String {
-        "\(window.displayName)剩余"
+/// 选中、悬停和按下各有轻量反馈；原生 Button 保留键盘与辅助功能语义。
+private struct QuotaMetricButtonStyle: ButtonStyle {
+    let selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        MetricButtonBody(configuration: configuration, selected: selected)
+    }
+
+    private struct MetricButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        let selected: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovered = false
+
+        var body: some View {
+            configuration.label
+                .background {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.accentColor.opacity(
+                            !isEnabled ? 0 : configuration.isPressed ? 0.16 : selected ? 0.09 : hovered ? 0.04 : 0
+                        ))
+                }
+                .onHover { hovered = $0 }
+        }
     }
 }
