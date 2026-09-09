@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.requestHistory(model.isDisplayingCredits ? .credits : .windows)
         NSApp.setActivationPolicy(.regular)
         if historyWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
             window.title = "额度历史"
@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let host = NSHostingController(rootView: HistoryView(model: model))
             host.sizingOptions = [.minSize]
             window.contentViewController = host
-            window.setContentSize(NSSize(width: 900, height: 600))
+            window.setContentSize(NSSize(width: 720, height: 500))
             window.center()
             historyWindow = window
         }

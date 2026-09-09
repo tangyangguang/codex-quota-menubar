@@ -198,11 +198,11 @@ struct HistoryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             statusBar
         }
-        .padding(18)
+        .padding(14)
         .focusEffectDisabled()
         .background(NativeFocusRingSuppression())
-        // 保留图表和固定头尾所需空间；默认窗口为 900×600，仍可手动拉大。
-        .frame(minWidth: 820, minHeight: 560)
+        // 紧凑窗口保留固定头尾，图表随可用空间伸缩；仍可手动拉大。
+        .frame(minWidth: 700, minHeight: 480)
         .task(id: LoadRequest(
             range: range.rawValue,
             revision: model.historyRevision,
@@ -245,9 +245,10 @@ struct HistoryView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("额度历史")
                     .font(.title2.weight(.semibold))
-                Text("逐次保存成功刷新 · 重置时间按相邻原始样本确认")
+                Text("逐次记录 · 重置按观测区间确认")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .help("逐次保存成功刷新；重置时间按相邻原始样本确认。")
             }
             Spacer()
             Picker("数据", selection: $dataKind) {
@@ -686,7 +687,7 @@ struct HistoryView: View {
             }
             .allowsHitTesting(false)
         }
-        .frame(minHeight: 300)
+        .frame(minHeight: 220)
         .help("移动指针查看最接近该时刻的原始记录")
     }
 
@@ -781,7 +782,7 @@ struct HistoryView: View {
                     }
                     .allowsHitTesting(false)
                 }
-                .frame(minHeight: 300)
+                .frame(minHeight: 220)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .help("移动指针查看最接近该时刻的 Credits balance")
                 // 悬停信息在图表下方：固定高度、彩色数值，与额度窗口趋势一致。
@@ -862,7 +863,7 @@ struct HistoryView: View {
                     }
                     .width(100)
                 }
-                .frame(minHeight: 320)
+                .frame(minHeight: 220)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -977,7 +978,7 @@ struct HistoryView: View {
                     }
                     .width(min: 130, ideal: 145)
                 }
-                .frame(minHeight: 300)
+                .frame(minHeight: 220)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
