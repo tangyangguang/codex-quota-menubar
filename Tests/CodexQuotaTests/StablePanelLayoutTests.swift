@@ -28,16 +28,36 @@ import Testing
 }
 
 @MainActor
-@Test func compactStatusSlotFitsFullPrecisionPercentagesWithoutExcessPadding() throws {
+@Test func statusItemUsesNaturalWidthInsteadOfAnEmptyReservedSlot() throws {
     _ = NSApplication.shared
-    let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-    #expect(StatusBarController.itemWidth <= 80)
-    for symbol in ["terminal", "exclamationmark.triangle.fill"] {
-        let image = try #require(NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
-        for value in ["0%", "100%", "99.99%", "120.5", "∞"] {
-            let textWidth = NSAttributedString(string: value, attributes: [.font: font]).size().width
-            #expect(textWidth + image.size.width + 8 <= StatusBarController.itemWidth)
-        }
+    let suite = "CodexQuotaStatusTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let controller = StatusBarController(model: AppModel(provider: StablePanelProvider(), defaults: defaults), openHistory: {})
+    defer { NSStatusBar.system.removeStatusItem(controller.statusItem) }
+    #expect(controller.statusItem.length == NSStatusItem.variableLength)
+    let button = try #require(controller.statusItem.button)
+    let widths = ["0", "65%", "99.99%"].map { text in
+        button.attributedTitle = NSAttributedString(string: text, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        ])
+        return button.cell!.cellSize.width
+    }
+    #expect(widths[0] < widths[1])
+    #expect(widths[1] < widths[2])
+}
+
+@MainActor
+@Test func panelPositionDependsOnTrailingEdgeNotStatusTextWidth() {
+    let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let short = NSRect(x: 980, y: 900, width: 50, height: 24)
+    let long = NSRect(x: 940, y: 900, width: 90, height: 24)
+    #expect(StatusBarController.panelFrame(buttonFrame: short, visibleFrame: screen)
+        == StatusBarController.panelFrame(buttonFrame: long, visibleFrame: screen))
+    for x: CGFloat in [0, 1400] {
+        let frame = StatusBarController.panelFrame(
+            buttonFrame: NSRect(x: x, y: 900, width: 40, height: 24), visibleFrame: screen)
+        #expect(screen.contains(frame))
     }
 }
 

@@ -454,21 +454,19 @@ struct PopoverView: View {
                         .monospacedDigit()
                         .fixedSize()
                 }
-                HStack(spacing: 10) {
-                    GeometryReader { geometry in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.accentColor.opacity(0.10))
-                            Capsule().fill(Color.accentColor.opacity(selected ? 0.9 : 0.55))
-                                .frame(width: geometry.size.width * window.remainingPercent / 100)
-                        }
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.accentColor.opacity(0.10))
+                        Capsule().fill(Color.accentColor.opacity(selected ? 0.9 : 0.55))
+                            .frame(width: geometry.size.width * window.remainingPercent / 100)
                     }
-                    .frame(width: 144, height: 5)
-                    Text(QuotaPanelPresentation.resetText(until: window.resetsAt))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
+                .frame(height: 5)
+                Text(QuotaPanelPresentation.resetText(until: window.resetsAt))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
