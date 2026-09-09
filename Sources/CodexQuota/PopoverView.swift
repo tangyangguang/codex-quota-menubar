@@ -70,8 +70,8 @@ struct PopoverView: View {
                 mainView
             }
         }
-        .padding(16)
-        .frame(width: 390)
+        .padding(12)
+        .frame(width: 360)
         // 稳定阅读底色，避免背后的网页或窗口颜色透过面板干扰数字和图表。
         .background(Color(nsColor: .windowBackgroundColor))
         // 浮层每次打开都会触发 onAppear（面板关闭后内容视图保活、不重建），
@@ -101,11 +101,11 @@ struct PopoverView: View {
     // MARK: - 主页面
 
     private var mainView: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             headerBar
             identityStatusCard
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
                     windowOverviewSection
                     panelCard {
                         trendSection
@@ -128,13 +128,13 @@ struct PopoverView: View {
     }
 
     private var maximumContentHeight: CGFloat {
-        // 预留菜单栏、面板头尾与屏幕边距；内容少时按自然高度展示。
-        max(240, min(720, (NSScreen.main?.visibleFrame.height ?? 850) - 170))
+        // 保持菜单栏工具的尺寸；更多窗口滚动查看，不再随着内容拉成长面板。
+        max(240, min(480, (NSScreen.main?.visibleFrame.height ?? 850) - 170))
     }
 
     private func panelCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10, content: content)
-            .padding(12)
+        VStack(alignment: .leading, spacing: 6, content: content)
+            .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.035)))
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.045), lineWidth: 0.5))
@@ -467,45 +467,39 @@ struct PopoverView: View {
         return Button {
             model.selectMetric(id: window.streamID)
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let label = window.label, !label.isEmpty {
-                            Text(label)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(window.kind.displayName(windowMinutes: window.windowMinutes))
-                            .font(.system(size: 13, weight: .medium))
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Text("\(QuotaSnapshot.format(percent: window.remainingPercent))%")
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .fixedSize()
-                }
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.accentColor.opacity(0.10))
-                        Capsule().fill(Color.accentColor.opacity(selected ? 0.9 : 0.55))
-                            .frame(width: geometry.size.width * window.remainingPercent / 100)
-                    }
-                }
-                .frame(height: 5)
-                HStack(spacing: 6) {
-                    Text(QuotaPanelPresentation.resetText(until: window.resetsAt))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(window.displayName)
+                        .font(.system(size: 12, weight: .medium))
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "pin.fill")
+                        .font(.system(size: 10))
                         .foregroundStyle(Color.accentColor)
                         .opacity(selected ? 1 : 0)
                         .accessibilityHidden(true)
+                    Text("\(QuotaSnapshot.format(percent: window.remainingPercent))%")
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .fixedSize()
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.accentColor.opacity(0.10))
+                            Capsule().fill(Color.accentColor.opacity(selected ? 0.9 : 0.55))
+                                .frame(width: geometry.size.width * window.remainingPercent / 100)
+                        }
+                    }
+                    .frame(width: 72, height: 4)
+                    Text(QuotaPanelPresentation.resetText(until: window.resetsAt))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            .padding(8)
+            .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
@@ -528,16 +522,13 @@ struct PopoverView: View {
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
                     Text(QuotaPanelPresentation.creditsText(model.displaySnapshot?.credits))
-                        .font(.system(
-                            size: model.displaySnapshot?.credits?.numericBalance != nil ? 22 : 14,
-                            weight: .semibold, design: .rounded
-                        ))
+                        .font(.system(size: 13, weight: .semibold))
                         .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                         .multilineTextAlignment(.trailing)
                 }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(RoundedRectangle(cornerRadius: 8))
             }
@@ -556,9 +547,9 @@ struct PopoverView: View {
                 if let credits = model.displaySnapshot?.resetCredits {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Text("\(credits.availableCount)")
-                            .font(.system(size: 22, weight: .semibold, design: .rounded))
+                            .font(.system(size: 13, weight: .semibold))
                             .monospacedDigit()
-                        Text("张可用").font(.callout).foregroundStyle(.secondary)
+                        Text("张可用").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -633,21 +624,11 @@ struct PopoverView: View {
     private var trendSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("历史趋势")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                compactRangePicker
-            }
-            HStack(alignment: .firstTextBaseline) {
-                Text(model.isDisplayingCredits ? "Credits" : (model.displayWindow?.displayName ?? "额度窗口"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("\(model.isDisplayingCredits ? "Credits" : (model.displayWindow?.displayName ?? "额度"))趋势")
+                    .font(.system(size: 12, weight: .medium))
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button("完整历史", systemImage: "arrow.up.right") { showHistoryWindow() }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(Color.accentColor)
+                Spacer(minLength: 0)
+                compactRangePicker
                     .fixedSize()
             }
             // 独立 Equatable 子视图：错误弹窗开合等父视图状态变化不会重建图表。
