@@ -3,15 +3,14 @@ import Charts
 import SwiftUI
 
 struct PopoverView: View {
-    @Environment(\.openWindow) private var openWindow
     @Bindable var model: AppModel
+    var panelHeight: CGFloat = 620
+    var openHistory: () -> Void = {}
     @State private var isShowingSettings = false
     @State private var isShowingNetwork = false
     @State private var isConfirmingHistoryClear = false
     @State private var isShowingErrorDetails = false
     @State private var isShowingResetCredits = false
-    @State private var contentHeight: CGFloat = 600
-    @State private var settingsContentHeight: CGFloat = 360
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -43,21 +42,17 @@ struct PopoverView: View {
             }
         }
         .padding(12)
-        .frame(width: 360)
+        .frame(width: 360, height: panelHeight, alignment: .top)
         // 稳定阅读底色，避免背后的网页或窗口颜色透过面板干扰数字和图表。
         .background(Color(nsColor: .windowBackgroundColor))
         // 保留键盘焦点与激活，只隐藏系统默认的粗焦点框（包含设置及子控件）。
         .focusEffectDisabled()
-        // 浮层每次打开都会触发 onAppear（面板关闭后内容视图保活、不重建），
-        // 在此复位：下次打开回到默认额度面板，而不是停在设置页。
+        // 每次打开新建展示视图；设置和子弹窗不会影响下一次打开。
         .onAppear {
             isShowingSettings = false
             isShowingErrorDetails = false
             isShowingResetCredits = false
             isShowingNetwork = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .reopenHistoryWindow)) { _ in
-            showHistoryWindow()
         }
         .confirmationDialog(
             "清空当前账号的全部额度历史？",
@@ -88,22 +83,11 @@ struct PopoverView: View {
                     resetCreditsSection
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .background {
-                    GeometryReader { geometry in
-                        Color.clear.preference(key: QuotaPanelHeightKey.self, value: geometry.size.height)
-                    }
-                }
             }
-            .frame(height: min(contentHeight, maximumContentHeight))
-            .onPreferenceChange(QuotaPanelHeightKey.self) { contentHeight = $0 }
+            .frame(maxHeight: .infinity)
             Divider()
             footer
         }
-    }
-
-    private var maximumContentHeight: CGFloat {
-        // 保持菜单栏工具的尺寸；更多窗口滚动查看，不再随着内容拉成长面板。
-        max(240, min(480, (NSScreen.main?.visibleFrame.height ?? 850) - 170))
     }
 
     private func panelCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -415,14 +399,14 @@ struct PopoverView: View {
     // MARK: - 额度窗口、Credits 与重置券
 
     private var windowOverviewSection: some View {
-        panelCard {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("额度窗口").font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("剩余额度").font(.caption).foregroundStyle(.secondary)
             }
             if let snapshot = model.displaySnapshot, !snapshot.windows.isEmpty {
-                VStack(spacing: 4) {
+                VStack(spacing: 6) {
                     ForEach(snapshot.displayOrderedWindows, id: \.streamID) { window in
                         quotaRow(window)
                     }
@@ -445,7 +429,9 @@ struct PopoverView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(window.displayName)
                         .font(.system(size: 12, weight: .medium))
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(window.displayName)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "pin.fill")
                         .font(.system(size: 10))
@@ -469,11 +455,12 @@ struct PopoverView: View {
                     Text(QuotaPanelPresentation.resetText(until: window.resetsAt))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-            .padding(6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
@@ -483,34 +470,32 @@ struct PopoverView: View {
     }
 
     private var creditsSection: some View {
-        panelCard {
-            Button {
-                model.selectMetric(id: AppModel.creditsMetricID)
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Credits").font(.subheadline.weight(.semibold))
-                    Image(systemName: "pin.fill")
-                        .font(.caption)
-                        .foregroundStyle(Color.accentColor)
-                        .opacity(model.isDisplayingCredits ? 1 : 0)
-                        .accessibilityHidden(true)
-                    Spacer(minLength: 0)
-                    Text(QuotaPanelPresentation.creditsText(model.displaySnapshot?.credits))
-                        .font(.system(size: 13, weight: .semibold))
-                        .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.trailing)
-                }
-                .padding(.vertical, 3)
-                .padding(.horizontal, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(RoundedRectangle(cornerRadius: 8))
+        Button {
+            model.selectMetric(id: AppModel.creditsMetricID)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Credits")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(model.isDisplayingCredits ? 1 : 0)
+                    .accessibilityHidden(true)
+                Text(QuotaPanelPresentation.creditsText(model.displaySnapshot?.credits))
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.trailing)
             }
-            .buttonStyle(QuotaMetricButtonStyle(selected: model.isDisplayingCredits))
-            .disabled(model.displaySnapshot?.credits == nil)
-            .help("Credits 不代表特定货币；点击同步切换菜单栏和趋势")
-            .accessibilityValue(model.isDisplayingCredits ? "菜单栏和趋势当前显示 Credits" : "")
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: 8))
         }
+        .buttonStyle(QuotaMetricButtonStyle(selected: model.isDisplayingCredits))
+        .disabled(model.displaySnapshot?.credits == nil)
+        .help("Credits 不代表特定货币；点击同步切换菜单栏和趋势")
+        .accessibilityValue(model.isDisplayingCredits ? "菜单栏和趋势当前显示 Credits" : "")
     }
 
     private var resetCreditsSection: some View {
@@ -798,15 +783,9 @@ struct PopoverView: View {
 
             }
             .fixedSize(horizontal: false, vertical: true)
-            .background {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: QuotaPanelHeightKey.self, value: geometry.size.height)
-                }
-            }
         }
-        .frame(height: min(settingsContentHeight, min(520, maximumContentHeight)))
+        .frame(maxHeight: .infinity)
         .background(NativeFocusRingSuppression())
-        .onPreferenceChange(QuotaPanelHeightKey.self) { settingsContentHeight = $0 }
     }
 
     /// 设置页统一的分节容器：小标题 + 卡片式内容。
@@ -837,25 +816,7 @@ struct PopoverView: View {
     // MARK: - 辅助
 
     private func showHistoryWindow() {
-        // 历史窗口打开期间让应用出现在 Dock：被其他窗口覆盖时可从 Dock 切回；
-        // 窗口关闭后由 AppDelegate 切回 accessory，菜单栏项目始终保留。
-        NSApplication.shared.setActivationPolicy(.regular)
-        model.requestHistory(model.isDisplayingCredits ? .credits : .windows)
-        openWindow(id: "history")
-        // LSUIElement 菜单栏应用不会自动激活新窗口。等 SwiftUI 建窗后主动前置，并收起菜单浮层。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            let application = NSApplication.shared
-            guard let historyWindow = application.windows.first(where: { $0.title == "额度历史" }) else {
-                return
-            }
-            for window in application.windows where window !== historyWindow && window.title.isEmpty {
-                window.orderOut(nil)
-            }
-            application.activate(ignoringOtherApps: true)
-            historyWindow.makeKeyAndOrderFront(nil)
-            // 不把控件设为默认第一响应者，避免历史窗口出现粗焦点框。
-            historyWindow.makeFirstResponder(nil)
-        }
+        openHistory()
     }
 
     private static func planDisplayName(planType: String?) -> String {
@@ -894,13 +855,6 @@ struct PopoverView: View {
 
 }
 
-private struct QuotaPanelHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// 选中、悬停和按下各有轻量反馈；原生 Button 保留键盘与辅助功能语义。
 private struct QuotaMetricButtonStyle: ButtonStyle {
     let selected: Bool
@@ -919,9 +873,15 @@ private struct QuotaMetricButtonStyle: ButtonStyle {
             configuration.label
                 .background {
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.accentColor.opacity(
-                            !isEnabled ? 0 : configuration.isPressed ? 0.16 : selected ? 0.09 : hovered ? 0.04 : 0
-                        ))
+                        .fill(selected && isEnabled ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(selected && isEnabled ? Color.accentColor.opacity(0.3) : Color.primary.opacity(0.06), lineWidth: 0.5)
+                        }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(Color.primary.opacity(!isEnabled ? 0 : configuration.isPressed ? 0.08 : hovered ? 0.03 : 0))
+                        }
                 }
                 .onHover { hovered = $0 }
         }

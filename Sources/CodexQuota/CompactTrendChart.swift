@@ -33,17 +33,21 @@ struct CompactTrendChart: View, Equatable {
             HStack(spacing: 8) {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(title)
                 Spacer(minLength: 0)
-                if points.count >= 2, let selected = selectedPoint {
-                    Text(Self.readout(for: selected, kind: kind))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityLabel("趋势读数：\(Self.readout(for: selected, kind: kind))")
-                }
                 rangePicker.fixedSize()
             }
+            .frame(height: 20)
+            // A dedicated, constant-height readout keeps long titles and Credits values independent.
+            Text(selectedPoint.map { Self.readout(for: $0, kind: kind) } ?? "暂无趋势读数")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(height: 14)
+                .accessibilityLabel("趋势读数：\(selectedPoint.map { Self.readout(for: $0, kind: kind) } ?? "暂无")")
             plot
         }
     }
@@ -139,8 +143,9 @@ struct CompactTrendChart: View, Equatable {
                  : "Credits 历史正在累积，成功刷新两次后显示趋势。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 112)
+                .padding(10)
                 .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
         }
     }

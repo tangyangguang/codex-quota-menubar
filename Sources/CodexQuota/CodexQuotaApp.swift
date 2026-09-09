@@ -1,85 +1,84 @@
 import AppKit
 import SwiftUI
 
-extension Notification.Name {
-    /// Dock 图标点击但历史窗口已不存在时，请求重新打开历史窗口。
-    static let reopenHistoryWindow = Notification.Name("CodexQuota.reopenHistoryWindow")
-}
-
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let model = AppModel()
+    private var statusBar: StatusBarController?
+    private var historyWindow: NSWindow?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // 历史窗口关闭后应用回到 accessory 模式（Dock 无图标）；
-        // 菜单栏项目始终保留，应用不退出。
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(windowWillClose(_:)),
-            name: NSWindow.willCloseNotification,
-            object: nil
-        )
-    }
-
-    @objc private func windowWillClose(_ note: Notification) {
-        guard let window = note.object as? NSWindow,
-              window.title == "额度历史"
-        else { return }
-        NSApplication.shared.setActivationPolicy(.accessory)
-    }
-
-    /// 点击 Dock 图标：历史窗口还在就前置（被其他窗口覆盖时方便切回），
-    /// 已关闭则通知界面层重新打开。
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if let historyWindow = sender.windows.first(where: { $0.title == "额度历史" }) {
-            sender.activate(ignoringOtherApps: true)
-            historyWindow.makeKeyAndOrderFront(nil)
-        } else {
-            NotificationCenter.default.post(name: .reopenHistoryWindow, object: nil)
+        installMainMenu()
+        statusBar = StatusBarController(model: model) { [weak self] in
+            self?.showHistory()
         }
+        model.startAutomaticRefresh()
+    }
+
+    private func installMainMenu() {
+        // Preserve standard keyboard commands when the history window activates the app.
+        let mainMenu = NSMenu()
+        let sections: [(String, [(String, String, String)])] = [
+            ("Codex 额度", [("退出 Codex 额度", "terminate:", "q")]),
+            ("编辑", [("拷贝", "copy:", "c"), ("全选", "selectAll:", "a")]),
+            ("窗口", [("关闭", "performClose:", "w"), ("最小化", "performMiniaturize:", "m")])
+        ]
+        for (title, commands) in sections {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: title)
+            for (label, action, key) in commands {
+                submenu.addItem(withTitle: label, action: Selector(action), keyEquivalent: key)
+            }
+            item.submenu = submenu
+            mainMenu.addItem(item)
+        }
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func showHistory() {
+        statusBar?.close()
+        model.requestHistory(model.isDisplayingCredits ? .credits : .windows)
+        NSApp.setActivationPolicy(.regular)
+        if historyWindow == nil {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+            window.title = "额度历史"
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            let host = NSHostingController(rootView: HistoryView(model: model))
+            host.sizingOptions = [.minSize]
+            window.contentViewController = host
+            window.setContentSize(NSSize(width: 980, height: 720))
+            window.center()
+            historyWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        historyWindow?.deminiaturize(nil)
+        historyWindow?.makeKeyAndOrderFront(nil)
+        historyWindow?.makeFirstResponder(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === historyWindow else { return }
+        historyWindow = nil
+        NSApp.setActivationPolicy(.accessory)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showHistory()
         return true
     }
 }
 
 @main
 @MainActor
-struct CodexQuotaApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var model = AppModel()
-
-    var body: some Scene {
-        MenuBarExtra {
-            PopoverView(model: model)
-                .onAppear {
-                    model.panelDidAppear()
-                }
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "terminal")
-                Text(model.menuBarLiveText)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .frame(width: 48, alignment: .trailing)
-                // 仅在刷新失败/数据陈旧时出现，不常驻占位；悬停有说明。
-                if model.hasDataWarning {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .frame(width: 11)
-                }
-            }
-            .onAppear {
-                model.startAutomaticRefresh()
-            }
-            .help(model.hasDataWarning
-                  ? "额度刷新异常或数据不是最新（\(model.errorMessage ?? "点击查看")）"
-                  : "Codex 额度")
-            .accessibilityLabel("Codex 额度 \(model.menuBarAccessibilityText)")
-        }
-        .menuBarExtraStyle(.window)
-
-        Window("额度历史", id: "history") {
-            HistoryView(model: model)
-        }
-        .defaultSize(width: 980, height: 720)
+struct CodexQuotaApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        withExtendedLifetime(delegate) { app.run() }
     }
 }
