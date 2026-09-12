@@ -23,22 +23,12 @@ struct CompactTrendChart: View, Equatable {
     let selectDays: (Int) -> Void
     @State private var selectedDate: Date?
 
-    /// 读数行边界与悬停光标位置，用于让读数文字跟随竖线水平移动。
-    private struct FloatingAnchors: Equatable {
-        var row: Anchor<CGRect>?
-        var cursor: Anchor<CGRect>?
+    /// 悬停读数行在组件本地坐标系中的真实中心 y，
+    /// 供图表覆盖层在同一水平位置绘制跟随光标的读数，避免与图表重叠。
+    private struct ReadoutAnchor {
+        let centerY: CGFloat
     }
-
-    private struct FloatingAnchorsKey: PreferenceKey {
-        static let defaultValue: FloatingAnchors? = nil
-        static func reduce(value: inout FloatingAnchors?, nextValue: () -> FloatingAnchors?) {
-            guard let next = nextValue() else { return }
-            var merged = value ?? FloatingAnchors()
-            if let row = next.row { merged.row = row }
-            if let cursor = next.cursor { merged.cursor = cursor }
-            value = merged
-        }
-    }
+    @State private var readoutAnchor: ReadoutAnchor?
 
     nonisolated static func == (lhs: CompactTrendChart, rhs: CompactTrendChart) -> Bool {
         lhs.points == rhs.points && lhs.kind == rhs.kind
@@ -57,48 +47,35 @@ struct CompactTrendChart: View, Equatable {
                 rangePicker.fixedSize()
             }
             .frame(height: 20)
-            // A dedicated, constant-height readout keeps long titles and Credits values independent.
-            Text(selectedPoint.map { Self.readout(for: $0, kind: kind) } ?? "暂无趋势读数")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .frame(height: 14)
-                // 悬停时这行文字由底部覆盖层绘制并跟随光标，这里保留占位维持行高。
-                .opacity(selectedDate == nil ? 1 : 0)
-                .accessibilityLabel("趋势读数：\(selectedPoint.map { Self.readout(for: $0, kind: kind) } ?? "暂无")")
-                .anchorPreference(key: FloatingAnchorsKey.self, value: .bounds) { FloatingAnchors(row: $0) }
+            readoutRow
             plot
         }
-        .overlayPreferenceValue(FloatingAnchorsKey.self) { anchors in
-            floatingReadout(anchors: anchors)
-        }
+        .coordinateSpace(name: "compactChart")
     }
 
-    /// 悬停时把读数绘制在第二行：水平方向跟随时间竖线（中心对齐），
-    /// 靠近左右边界时钳制在行内，不溢出图表卡片。
-    @ViewBuilder
-    private func floatingReadout(anchors: FloatingAnchors?) -> some View {
-        if selectedDate != nil,
-           let point = selectedPoint,
-           let row = anchors?.row,
-           let cursor = anchors?.cursor {
-            GeometryReader { proxy in
-                let rowRect = proxy[row]
-                let cursorPoint = proxy[cursor]
-                let text = Self.readout(for: point, kind: kind)
-                let halfWidth = Self.readoutTextWidth(text) / 2 + 2
-                let centerX = min(max(cursorPoint.midX, rowRect.minX + halfWidth),
-                                  rowRect.maxX - halfWidth)
-                Text(text)
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .fixedSize()
-                    .position(x: centerX, y: rowRect.midY)
-            }
-            .allowsHitTesting(false)
-        }
+    /// 第二行读数：未悬停时固定显示最新值；悬停时隐藏，
+    /// 由图表覆盖层在完全相同的行位置绘制跟随光标的读数。
+    private var readoutRow: some View {
+        Text(selectedPoint.map { Self.readout(for: $0, kind: kind) } ?? "暂无趋势读数")
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(height: 14)
+            .opacity(selectedDate == nil ? 1 : 0)
+            .accessibilityLabel("趋势读数：\(selectedPoint.map { Self.readout(for: $0, kind: kind) } ?? "暂无")")
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { updateReadoutAnchor(proxy) }
+                        .onChange(of: proxy.size) { _, _ in updateReadoutAnchor(proxy) }
+                }
+            )
+    }
+
+    private func updateReadoutAnchor(_ proxy: GeometryProxy) {
+        let frame = proxy.frame(in: .named("compactChart"))
+        readoutAnchor = ReadoutAnchor(centerY: frame.midY)
     }
 
     private var rangePicker: some View {
@@ -135,23 +112,9 @@ struct CompactTrendChart: View, Equatable {
                     .interpolationMethod(.stepEnd)
                     .foregroundStyle(.tint)
                 }
-                // 仅在指针悬停时显示十字定位：竖线对时间、横线对数值。
-                // 未悬停不画标记，避免末端同色竖线/圆点被误读为额度跳变。
-                // 线条刻意用低透明度中性虚线，弱于数据线，不喧宾夺主。
-                if let selected = selectedPoint, selectedDate != nil {
-                    RuleMark(x: .value("选择时间", selected.date))
-                        .foregroundStyle(Color.primary.opacity(0.2))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    RuleMark(y: .value("选择数值", selected.value))
-                        .foregroundStyle(Color.primary.opacity(0.2))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    PointMark(
-                        x: .value("时间", selected.date),
-                        y: .value(kind == .percent ? "剩余" : "Credits", selected.value)
-                    )
-                    .symbolSize(25)
-                    .foregroundStyle(.tint)
-                }
+                // 悬停十字线、高亮点和跟随读数统一由 chartOverlay 绘制：
+                // 鼠标移动时只刷新覆盖层，不触发整张图表的布局。
+                // 未悬停不画任何标记，避免末端同色竖线被误读为额度跳变。
             }
             .chartYScale(domain: yDomain)
             .chartYAxis {
@@ -191,17 +154,45 @@ struct CompactTrendChart: View, Equatable {
             }
             .chartXSelection(value: $selectedDate)
             .chartOverlay { proxy in
+                // 十字线与跟随读数都在这一个覆盖层里，光标 x 坐标就地取得，
+                // 不跨子树传递，保证鼠标移动时读数实时跟随。
                 GeometryReader { geometry in
                     if let selectedDate,
+                       let selected = selectedPoint,
                        let plot = proxy.plotFrame.map({ geometry[$0] }),
-                       let x = proxy.position(forX: selectedDate) {
-                        Color.clear
-                            .frame(width: 1, height: 1)
-                            .position(x: plot.minX + x, y: plot.midY)
-                            .anchorPreference(
-                                key: FloatingAnchorsKey.self,
-                                value: .bounds
-                            ) { FloatingAnchors(cursor: $0) }
+                       let x = proxy.position(forX: selectedDate),
+                       let y = proxy.position(forY: selected.value) {
+                        let centerX = plot.minX + x
+                        let centerY = plot.minY + y
+                        Path { path in
+                            path.move(to: CGPoint(x: centerX, y: plot.minY))
+                            path.addLine(to: CGPoint(x: centerX, y: plot.maxY))
+                            path.move(to: CGPoint(x: plot.minX, y: centerY))
+                            path.addLine(to: CGPoint(x: plot.maxX, y: centerY))
+                        }
+                        .stroke(Color.primary.opacity(0.2),
+                                style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 6, height: 6)
+                            .position(x: centerX, y: centerY)
+                        // 读数绘制在真实的第二行中心（与未悬停时同一水平位置），
+                        // 不与图表重叠；左右按绘图区宽度钳制（图表内边距 10pt）。
+                        if let anchor = readoutAnchor {
+                            let text = Self.readout(for: selected, kind: kind)
+                            let halfWidth = Self.readoutTextWidth(text) / 2
+                            let clampedX = min(max(centerX, plot.minX + halfWidth),
+                                               plot.maxX - halfWidth)
+                            // 读数行中心（组件命名坐标）换算到图表覆盖层的局部坐标。
+                            let chartFrame = geometry.frame(in: .named("compactChart"))
+                            let readoutY = anchor.centerY - chartFrame.minY
+                            Text(text)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .position(x: clampedX, y: readoutY)
+                        }
                     }
                 }
                 .allowsHitTesting(false)
