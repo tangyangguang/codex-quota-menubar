@@ -23,6 +23,23 @@ struct CompactTrendChart: View, Equatable {
     let selectDays: (Int) -> Void
     @State private var selectedDate: Date?
 
+    /// 读数行边界与悬停光标位置，用于让读数文字跟随竖线水平移动。
+    private struct FloatingAnchors: Equatable {
+        var row: Anchor<CGRect>?
+        var cursor: Anchor<CGRect>?
+    }
+
+    private struct FloatingAnchorsKey: PreferenceKey {
+        static let defaultValue: FloatingAnchors? = nil
+        static func reduce(value: inout FloatingAnchors?, nextValue: () -> FloatingAnchors?) {
+            guard let next = nextValue() else { return }
+            var merged = value ?? FloatingAnchors()
+            if let row = next.row { merged.row = row }
+            if let cursor = next.cursor { merged.cursor = cursor }
+            value = merged
+        }
+    }
+
     nonisolated static func == (lhs: CompactTrendChart, rhs: CompactTrendChart) -> Bool {
         lhs.points == rhs.points && lhs.kind == rhs.kind
             && lhs.title == rhs.title && lhs.days == rhs.days
@@ -47,8 +64,40 @@ struct CompactTrendChart: View, Equatable {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .frame(height: 14)
+                // 悬停时这行文字由底部覆盖层绘制并跟随光标，这里保留占位维持行高。
+                .opacity(selectedDate == nil ? 1 : 0)
                 .accessibilityLabel("趋势读数：\(selectedPoint.map { Self.readout(for: $0, kind: kind) } ?? "暂无")")
+                .anchorPreference(key: FloatingAnchorsKey.self, value: .bounds) { FloatingAnchors(row: $0) }
             plot
+        }
+        .overlayPreferenceValue(FloatingAnchorsKey.self) { anchors in
+            floatingReadout(anchors: anchors)
+        }
+    }
+
+    /// 悬停时把读数绘制在第二行：水平方向跟随时间竖线（中心对齐），
+    /// 靠近左右边界时钳制在行内，不溢出图表卡片。
+    @ViewBuilder
+    private func floatingReadout(anchors: FloatingAnchors?) -> some View {
+        if selectedDate != nil,
+           let point = selectedPoint,
+           let row = anchors?.row,
+           let cursor = anchors?.cursor {
+            GeometryReader { proxy in
+                let rowRect = proxy[row]
+                let cursorPoint = proxy[cursor]
+                let text = Self.readout(for: point, kind: kind)
+                let halfWidth = Self.readoutTextWidth(text) / 2 + 2
+                let centerX = min(max(cursorPoint.midX, rowRect.minX + halfWidth),
+                                  rowRect.maxX - halfWidth)
+                Text(text)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .position(x: centerX, y: rowRect.midY)
+            }
+            .allowsHitTesting(false)
         }
     }
 
@@ -141,6 +190,22 @@ struct CompactTrendChart: View, Equatable {
                 }
             }
             .chartXSelection(value: $selectedDate)
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    if let selectedDate,
+                       let plot = proxy.plotFrame.map({ geometry[$0] }),
+                       let x = proxy.position(forX: selectedDate) {
+                        Color.clear
+                            .frame(width: 1, height: 1)
+                            .position(x: plot.minX + x, y: plot.midY)
+                            .anchorPreference(
+                                key: FloatingAnchorsKey.self,
+                                value: .bounds
+                            ) { FloatingAnchors(cursor: $0) }
+                    }
+                }
+                .allowsHitTesting(false)
+            }
             .frame(height: 112)
             .padding(10)
             .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
@@ -179,6 +244,14 @@ struct CompactTrendChart: View, Equatable {
             return lower...upper
         }
         return HistoryChartScale.domain(values: values, focused: true)
+    }
+
+    /// 估算读数文字宽度，用于在跟随光标时做左右边界钳制。
+    /// 只含时间与数字等简单字符，按实际使用的等宽数字字体测量，留 4pt 余量。
+    static func readoutTextWidth(_ text: String) -> CGFloat {
+        // 略大于 caption2 的实际字号也无妨：高估宽度只会让边界钳制更保守。
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        return (text as NSString).size(withAttributes: [.font: font]).width + 4
     }
 
     static func readout(for point: Point, kind: Kind) -> String {
