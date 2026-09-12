@@ -86,14 +86,21 @@ struct CompactTrendChart: View, Equatable {
                     .interpolationMethod(.stepEnd)
                     .foregroundStyle(.tint)
                 }
-                if let selected = selectedPoint {
+                // 仅在指针悬停时显示十字定位：竖线对时间、横线对数值。
+                // 未悬停不画标记，避免末端同色竖线/圆点被误读为额度跳变。
+                // 线条刻意用低透明度中性虚线，弱于数据线，不喧宾夺主。
+                if let selected = selectedPoint, selectedDate != nil {
                     RuleMark(x: .value("选择时间", selected.date))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.primary.opacity(0.2))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    RuleMark(y: .value("选择数值", selected.value))
+                        .foregroundStyle(Color.primary.opacity(0.2))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     PointMark(
                         x: .value("时间", selected.date),
                         y: .value(kind == .percent ? "剩余" : "Credits", selected.value)
                     )
-                    .symbolSize(35)
+                    .symbolSize(25)
                     .foregroundStyle(.tint)
                 }
             }
