@@ -95,7 +95,32 @@ final class AppModel {
     /// 下一次自动刷新的计划时刻（休眠/暂停时为 nil）。UI 直接展示，不再用
     /// observedAt + 间隔倒推——刷新持续失败时倒推值会停在过去。
     private(set) var nextScheduledRefreshAt: Date?
+
+    // MARK: Tibo 重置动态（第三方聚合，与本机 Codex 账号无关）
+    private(set) var resetFeed: ResetFeedResponse?
+    /// 本机本次成功拿到动态（含 304）的时间，用于显示更新时间。
+    private(set) var resetFeedFetchedAt: Date?
+    private(set) var resetFeedErrorMessage: String?
+    private(set) var isLoadingResetFeed = false
+    @ObservationIgnored private var lastResetFeedFetchAt: Date?
+    @ObservationIgnored private var resetFeedETag: String?
+    @ObservationIgnored private var resetFeedGeneration = 0
+    /// Tibo 动态拉取的最小间隔；接口自身缓存 60 秒，更频繁请求只会拿到同样内容。
+    static let resetFeedMinimumInterval: TimeInterval = 60
+
+    /// 是否在面板中展示 Tibo 重置动态；默认开启，关闭后不发起任何相关请求。
+    var showTiboResetFeed: Bool {
+        didSet {
+            guard oldValue != showTiboResetFeed else { return }
+            defaults.set(showTiboResetFeed, forKey: Self.showTiboResetFeedDefaultsKey)
+            if showTiboResetFeed {
+                fetchResetFeed(force: true)
+            }
+        }
+    }
+
     private let provider: any QuotaProviding
+    private let resetFeedProvider: any ResetFeedProviding
     private let diagnoseConnection: ConnectionDiagnosticRunner
     private let defaults: UserDefaults
     /// 历史数据库在后台 actor 上异步打开（迁移可能扫全表，不能堵主线程）；
@@ -129,6 +154,7 @@ final class AppModel {
     private static let hideAccountEmailDefaultsKey = "hideAccountEmail"
     private static let metricSelectionsDefaultsKey = "menuBarMetricSelectionsByAccount"
     private static let compactTrendDaysDefaultsKey = "compactTrendDays"
+    private static let showTiboResetFeedDefaultsKey = "showTiboResetFeed"
     static let creditsMetricID = "credits"
 
     /// 当前自动刷新间隔。修改后会持久化并重建定时器。
@@ -230,9 +256,11 @@ final class AppModel {
         defaults: UserDefaults = .standard,
         diagnoseConnection: @escaping ConnectionDiagnosticRunner = { binary, update in
             await ConnectionDiagnostics.runFullReport(codexBinary: binary, onUpdate: update)
-        }
+        },
+        resetFeedProvider: any ResetFeedProviding = ResetFeedProvider()
     ) {
         self.provider = provider
+        self.resetFeedProvider = resetFeedProvider
         self.diagnoseConnection = diagnoseConnection
         self.defaults = defaults
         let stored = defaults.integer(forKey: Self.refreshIntervalDefaultsKey)
@@ -254,6 +282,8 @@ final class AppModel {
         launchAtLoginEnabled = SMAppService.mainApp.status == .enabled
         let storedTrendDays = defaults.integer(forKey: Self.compactTrendDaysDefaultsKey)
         compactTrendDays = (storedTrendDays == 1 || storedTrendDays == 7) ? storedTrendDays : 7
+        // 未设置过时默认为开启；显式关闭后持久化为 false。
+        showTiboResetFeed = defaults.object(forKey: Self.showTiboResetFeedDefaultsKey) as? Bool ?? true
         selectedMetricID = nil
     }
 
@@ -801,6 +831,7 @@ final class AppModel {
         Task {
             await bootstrapHistoryStoreIfNeeded()
             refresh()
+            fetchResetFeed()
         }
         scheduleAutomaticRefresh()
     }
@@ -843,6 +874,50 @@ final class AppModel {
     func panelDidAppear() {
         guard !isAsleep else { return }
         refresh()
+        fetchResetFeed()
+    }
+
+    // MARK: Tibo 重置动态拉取
+
+    /// 拉取 Tibo 重置动态。该数据来自第三方聚合、与本机 Codex 账号无关：
+    /// 切账号不清空；失败时保留上次数据只显示错误；开关关闭时完全不请求。
+    /// - Parameter force: 手动刷新或重新开启展示时跳过 60 秒节流。
+    func fetchResetFeed(force: Bool = false) {
+        guard showTiboResetFeed, !isLoadingResetFeed else { return }
+        if !force,
+           let lastFetch = lastResetFeedFetchAt,
+           Date().timeIntervalSince(lastFetch) < Self.resetFeedMinimumInterval {
+            return
+        }
+        isLoadingResetFeed = true
+        resetFeedGeneration += 1
+        let generation = resetFeedGeneration
+        let etag = resetFeedETag
+        Task {
+            // 无论成功失败都要解除 loading；仅当代际仍匹配（未被开关切换作废）时复位。
+            defer {
+                if generation == self.resetFeedGeneration {
+                    self.isLoadingResetFeed = false
+                }
+            }
+            do {
+                let result = try await resetFeedProvider.fetch(etag: etag)
+                // 请求在途时用户关闭了展示开关：丢弃结果。
+                guard generation == self.resetFeedGeneration, showTiboResetFeed else { return }
+                if case .updated(let feed, let nextETag) = result {
+                    resetFeed = feed
+                    resetFeedETag = nextETag
+                }
+                lastResetFeedFetchAt = Date()
+                resetFeedFetchedAt = lastResetFeedFetchAt
+                resetFeedErrorMessage = nil
+            } catch {
+                guard generation == self.resetFeedGeneration else { return }
+                lastResetFeedFetchAt = Date()
+                // 保留已有动态，只把本次失败显示在卡片内；不影响额度数据。
+                resetFeedErrorMessage = error.localizedDescription
+            }
+        }
     }
 
     /// 仅在用户打开设置时探测各安装对应的账号，不增加平时 30 秒刷新的成本。
@@ -933,6 +1008,8 @@ final class AppModel {
             // 记录本周期的下一次触发时刻，供 UI 显示“下次刷新”。
             self?.nextScheduledRefreshAt = Date().addingTimeInterval(interval)
             self?.refresh()
+            // 动态接口自带 60 秒缓存与 ETag，节流/304 后这里的额外成本极小。
+            self?.fetchResetFeed()
         }
         automaticRefreshTimer = timer
         timer.resume()
@@ -987,6 +1064,7 @@ final class AppModel {
         isAsleep = false
         guard automaticRefreshTimer == nil else { return }
         refresh()
+        fetchResetFeed()
         scheduleAutomaticRefresh()
     }
 }

@@ -11,6 +11,7 @@ struct PopoverView: View {
     @State private var isConfirmingHistoryClear = false
     @State private var isShowingErrorDetails = false
     @State private var isShowingResetCredits = false
+    @State private var isShowingAllFeedEvents = false
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -53,6 +54,7 @@ struct PopoverView: View {
             isShowingErrorDetails = false
             isShowingResetCredits = false
             isShowingNetwork = false
+            isShowingAllFeedEvents = false
         }
         .confirmationDialog(
             "清空当前账号的全部额度历史？",
@@ -82,6 +84,9 @@ struct PopoverView: View {
                             trendSection
                         }
                         resetCreditsSection.id("resetCredits")
+                        if model.showTiboResetFeed {
+                            tiboResetFeedSection
+                        }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -565,6 +570,347 @@ struct PopoverView: View {
         }
     }
 
+    // MARK: - Tibo 的重置动态
+
+    private static let feedEventDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "M月d日 HH:mm"
+        return formatter
+    }()
+
+    @ViewBuilder
+    private var tiboResetFeedSection: some View {
+        panelCard {
+            VStack(alignment: .leading, spacing: 8) {
+                tiboFeedHeader
+                if let feed = model.resetFeed {
+                    tiboFeedUpcoming(feed)
+                    tiboFeedStats(feed)
+                    tiboFeedEventList(feed)
+                    tiboFeedFooter(feed)
+                } else if let error = model.resetFeedErrorMessage {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                        Text("暂时无法获取动态")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Button("重试") { model.fetchResetFeed(force: true) }
+                            .font(.caption2)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.tint)
+                        Text(error)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 110)
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("正在读取 Tibo 动态…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private var tiboFeedHeader: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Tibo 的重置动态")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 0)
+                // 旧数据展示中时新一次刷新失败：不替换内容，只在头部轻提示。
+                if model.resetFeed != nil, model.resetFeedErrorMessage != nil {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.orange)
+                        .help("本次刷新失败，展示的是上次获取的动态")
+                }
+                if let fetchedAt = model.resetFeedFetchedAt {
+                    Text("\(Self.timeAgo(fetchedAt))更新")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+                Button {
+                    model.fetchResetFeed(force: true)
+                } label: {
+                    ZStack {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption2)
+                            .opacity(model.isLoadingResetFeed ? 0 : 1)
+                        if model.isLoadingResetFeed {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .disabled(model.isLoadingResetFeed)
+                .foregroundStyle(.secondary)
+                .help("手动刷新动态")
+            }
+            Text("AIHOT 聚合 Tibo（@thsottiaux）的 X 原帖")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    /// 下一次预告高亮卡；没有预告时给安静的空态，过期预告单独提示“待确认”。
+    @ViewBuilder
+    private func tiboFeedUpcoming(_ feed: ResetFeedResponse) -> some View {
+        let upcoming = feed.upcomingEvents()
+        // 仅 48 小时内刚过期的预告值得提醒；更早的未更新预告只留在列表里。
+        let recentOverdue = feed.overdueAnnouncedEvents(withinHours: 48)
+        if let next = upcoming.first {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: next.type.iconName)
+                        .font(.caption2)
+                        .foregroundStyle(.tint)
+                    Text(next.upcomingHeadline)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                    Spacer(minLength: 0)
+                    Text("预告")
+                        .font(.system(size: 9, weight: .medium))
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(.tint.opacity(0.15)))
+                        .foregroundStyle(.tint)
+                }
+                HStack(alignment: .firstTextBaseline) {
+                    Text(next.schedule?.label ?? "时间待确认")
+                        .font(.system(size: 13, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    if let countdown = next.countdownText() {
+                        Text(countdown)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.tint)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                }
+                if let scope = next.scopeText {
+                    Text("适用：\(scope)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let post = next.latestPost, let text = post.text, !text.isEmpty {
+                    Text(text)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let url = post.url {
+                        tiboFeedLinkButton(url, label: post.stage.map { "\($0)原帖" } ?? "原帖")
+                    }
+                }
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 9).fill(Color.accentColor.opacity(0.08)))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 0.8)
+            )
+        } else if recentOverdue.isEmpty {
+            HStack(spacing: 5) {
+                Image(systemName: "moon.zzz")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                Text("近期没有重置预告")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: "hourglass")
+                    .font(.system(size: 10))
+                Text(recentOverdue.count > 1
+                     ? "\(recentOverdue.count) 条预告时间窗刚过，等待 Tibo 确认"
+                     : "预告时间窗刚过，等待 Tibo 确认")
+                    .lineLimit(2)
+            }
+            .font(.caption2)
+            .foregroundStyle(.orange.opacity(0.9))
+        }
+    }
+
+    private func tiboFeedStats(_ feed: ResetFeedResponse) -> some View {
+        let stats = feed.stats(within: 30)
+        return HStack(spacing: 6) {
+            Image(systemName: "calendar")
+                .font(.system(size: 9))
+            Text("近 30 天")
+            Text("全员重置 \(stats.directResets) 次")
+            Text("·").foregroundStyle(.tertiary)
+            Text("发放重置卡 \(stats.resetCredits) 次")
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+    }
+
+    /// 最近动态列表：置顶预告不再重复出现；默认 5 条，可展开全部。
+    @ViewBuilder
+    private func tiboFeedEventList(_ feed: ResetFeedResponse) -> some View {
+        let upcomingIDs = Set(feed.upcomingEvents().map(\.id))
+        let limit = isShowingAllFeedEvents ? max(feed.events.count, 1) : 5
+        let events = feed.recentEvents(limit: limit)
+            .filter { !upcomingIDs.contains($0.id) }
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(events) { event in
+                tiboFeedEventRow(event)
+            }
+        }
+        if feed.events.count > 5 {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isShowingAllFeedEvents.toggle()
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(isShowingAllFeedEvents ? "收起动态" : "显示全部 \(feed.events.count) 条动态")
+                    Image(systemName: isShowingAllFeedEvents ? "chevron.up" : "chevron.down")
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+        }
+    }
+
+    @ViewBuilder
+    private func tiboFeedEventRow(_ event: ResetEvent) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: event.type.iconName)
+                    .font(.system(size: 10))
+                    .foregroundStyle(event.type == .resetCredit ? .teal : .indigo)
+                Text(event.title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if event.status == .announced {
+                    Text("待确认")
+                        .font(.system(size: 9, weight: .medium))
+                        .padding(.horizontal, 4).padding(.vertical, 0.5)
+                        .background(Capsule().fill(.orange.opacity(0.15)))
+                        .foregroundStyle(.orange)
+                        .fixedSize()
+                } else if event.type == .resetCredit,
+                          event.confirmationBasis == "receipt_review" {
+                    Text("回执核对")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+                }
+                Spacer(minLength: 4)
+                Text(tiboFeedEventTimeText(event))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let scope = event.scopeText {
+                Text(scope)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+            if let post = event.latestPost, let text = post.text, !text.isEmpty {
+                Text(text)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let url = post.url {
+                    tiboFeedLinkButton(url, label: "原帖")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .textSelection(.enabled)
+    }
+
+    private func tiboFeedEventTimeText(_ event: ResetEvent) -> String {
+        if event.status == .confirmed {
+            if let confirmedAt = event.confirmedAt {
+                return Self.feedEventDateFormatter.string(from: confirmedAt)
+            }
+            if let date = event.displayDate {
+                return Self.feedEventDateFormatter.string(from: date)
+            }
+            return event.occurredOn ?? "时间未确认"
+        }
+        // 预告：优先用接口预格式化的北京时间说明；已过期的预告仍保留原计划时间。
+        if let label = event.schedule?.label { return label }
+        if let date = event.schedule?.from {
+            return "预计 " + Self.feedEventDateFormatter.string(from: date)
+        }
+        return "时间待确认"
+    }
+
+    private func tiboFeedLinkButton(_ url: URL, label: String) -> some View {
+        Button {
+            NSWorkspace.shared.open(url)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 8))
+                Text(label)
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(.tint.opacity(0.85))
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+    }
+
+    private func tiboFeedFooter(_ feed: ResetFeedResponse) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                NSWorkspace.shared.open(ResetFeedProvider.calendarURL)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "safari")
+                        .font(.system(size: 9))
+                    Text("AIHOT 重置日历")
+                }
+                .font(.caption2)
+            }
+            .buttonStyle(.plain)
+            .focusable(false)
+            .foregroundStyle(.tint)
+            Spacer(minLength: 0)
+            Group {
+                if let checkedAt = feed.checkedAt {
+                    Text("源站检查于 \(Self.timeAgo(checkedAt))")
+                } else {
+                    Text("第三方聚合，预告非官方承诺")
+                }
+            }
+            .font(.system(size: 9))
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+        }
+    }
+
     private var trendSection: some View {
         // 选点状态和标题读数留在图表子视图内，不因移动指针重建整个额度面板。
         CompactTrendChart(
@@ -732,6 +1078,12 @@ struct PopoverView: View {
                         ))
                         .toggleStyle(.checkbox)
                         .font(.caption)
+                        Toggle("显示 Tibo 的重置动态", isOn: $model.showTiboResetFeed)
+                            .toggleStyle(.checkbox)
+                            .font(.caption)
+                        Text("面板展示 AIHOT 聚合的 Tibo 重置预告与发卡动态（匿名只读接口），关闭后不再请求该接口。")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
                         if let error = model.launchAtLoginError {
                             Text("设置开机启动失败：\(error)")
                                 .font(.caption2)
