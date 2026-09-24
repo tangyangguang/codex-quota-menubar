@@ -96,6 +96,16 @@ final class AppModel {
     /// observedAt + 间隔倒推——刷新持续失败时倒推值会停在过去。
     private(set) var nextScheduledRefreshAt: Date?
 
+    // MARK: 套餐有效期（ChatGPT 内部只读接口）
+    private(set) var planSubscription: PlanSubscription?
+    private(set) var planSubscriptionErrorMessage: String?
+    private(set) var isLoadingPlanSubscription = false
+    @ObservationIgnored private var planSubscriptionAccountID: String?
+    @ObservationIgnored private var planSubscriptionGeneration = 0
+    @ObservationIgnored private var planSubscriptionLastAttempt: [String: Date] = [:]
+    @ObservationIgnored private var planSubscriptionRequestsInFlight: Set<String> = []
+    static let planSubscriptionMinimumInterval: TimeInterval = 60 * 60
+
     // MARK: Tibo 重置动态（第三方聚合，与本机 Codex 账号无关）
     private(set) var resetFeed: ResetFeedResponse?
     /// 本机本次成功拿到动态（含 304）的时间，用于显示更新时间。
@@ -120,6 +130,7 @@ final class AppModel {
     }
 
     private let provider: any QuotaProviding
+    private let planSubscriptionProvider: any PlanSubscriptionProviding
     private let resetFeedProvider: any ResetFeedProviding
     private let diagnoseConnection: ConnectionDiagnosticRunner
     private let defaults: UserDefaults
@@ -207,6 +218,7 @@ final class AppModel {
             recentCreditsPoints = []
             selectedMetricID = nil
             metricSelectionAccountKey = nil
+            resetPlanSubscriptionState()
             loadedHistoryRange = nil
             loadedHistoryAccountKey = nil
             historyLoadGeneration += 1
@@ -257,9 +269,11 @@ final class AppModel {
         diagnoseConnection: @escaping ConnectionDiagnosticRunner = { binary, update in
             await ConnectionDiagnostics.runFullReport(codexBinary: binary, onUpdate: update)
         },
-        resetFeedProvider: any ResetFeedProviding = ResetFeedProvider()
+        resetFeedProvider: any ResetFeedProviding = ResetFeedProvider(),
+        planSubscriptionProvider: any PlanSubscriptionProviding = PlanSubscriptionProvider()
     ) {
         self.provider = provider
+        self.planSubscriptionProvider = planSubscriptionProvider
         self.resetFeedProvider = resetFeedProvider
         self.diagnoseConnection = diagnoseConnection
         self.defaults = defaults
@@ -407,6 +421,8 @@ final class AppModel {
                 guard accountMatches() else { return }
                 snapshot = value
                 mergeInstallation(from: value)
+                synchronizePlanSubscription(with: value.installation)
+                refreshPlanSubscriptionIfNeeded(for: value.installation)
                 restoreMetricSelectionIfNeeded(for: value)
                 // 只有 app-server 实时数据才记为“可信”，用于失败时回退显示。
                 // sessionLog 路径不污染 lastReliableSnapshot。
@@ -875,6 +891,84 @@ final class AppModel {
         guard !isAsleep else { return }
         refresh()
         fetchResetFeed()
+    }
+
+    // MARK: 套餐有效期拉取
+
+    private func resetPlanSubscriptionState() {
+        planSubscriptionGeneration += 1
+        planSubscriptionAccountID = nil
+        planSubscription = nil
+        planSubscriptionErrorMessage = nil
+        isLoadingPlanSubscription = false
+    }
+
+    /// 账号身份以 app-server 返回的 ChatGPT account ID 为准；即使可执行路径没变，
+    /// 重新登录成另一账号也必须立即清掉旧套餐，且丢弃前一账号的迟到结果。
+    private func synchronizePlanSubscription(with installation: CodexInstallation?) {
+        let nextAccountID = installation?.accountType == "chatgpt"
+            ? installation?.chatgptAccountID
+            : nil
+        guard nextAccountID != planSubscriptionAccountID else { return }
+        planSubscriptionGeneration += 1
+        planSubscriptionAccountID = nextAccountID
+        planSubscription = nil
+        planSubscriptionErrorMessage = nil
+        isLoadingPlanSubscription = false
+    }
+
+    func retryPlanSubscription() {
+        guard let installation = displaySnapshot?.installation,
+              let accountID = installation.chatgptAccountID,
+              installation.accountType == "chatgpt"
+        else { return }
+        planSubscriptionLastAttempt.removeValue(forKey: accountID)
+        refreshPlanSubscriptionIfNeeded(for: installation)
+    }
+
+    private func refreshPlanSubscriptionIfNeeded(for installation: CodexInstallation?) {
+        guard installation?.accountType == "chatgpt",
+              let accountID = installation?.chatgptAccountID,
+              !accountID.isEmpty,
+              planSubscriptionAccountID == accountID,
+              !planSubscriptionRequestsInFlight.contains(accountID)
+        else { return }
+        let now = Date()
+        if let lastAttempt = planSubscriptionLastAttempt[accountID],
+           now.timeIntervalSince(lastAttempt) < Self.planSubscriptionMinimumInterval {
+            return
+        }
+        // 失败也从请求尝试时开始节流，避免额度每 30 秒刷新时持续冲击内部接口。
+        planSubscriptionLastAttempt[accountID] = now
+        planSubscriptionRequestsInFlight.insert(accountID)
+        isLoadingPlanSubscription = true
+        let generation = planSubscriptionGeneration
+        Task {
+            defer {
+                planSubscriptionRequestsInFlight.remove(accountID)
+                if generation == planSubscriptionGeneration,
+                   planSubscriptionAccountID == accountID {
+                    isLoadingPlanSubscription = false
+                }
+            }
+            do {
+                let value = try await planSubscriptionProvider.fetch(accountID: accountID)
+                guard generation == planSubscriptionGeneration,
+                      planSubscriptionAccountID == accountID,
+                      displaySnapshot?.installation?.chatgptAccountID == accountID
+                else { return }
+                // 成功但缺字段表示服务端明确没有返回，必须清除旧值。
+                planSubscription = value
+                planSubscriptionErrorMessage = nil
+            } catch {
+                guard generation == planSubscriptionGeneration,
+                      planSubscriptionAccountID == accountID,
+                      displaySnapshot?.installation?.chatgptAccountID == accountID
+                else { return }
+                // 传输/鉴权失败时保留同账号最近一次成功值。
+                planSubscriptionErrorMessage = error.localizedDescription
+            }
+        }
     }
 
     // MARK: Tibo 重置动态拉取

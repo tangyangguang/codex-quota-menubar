@@ -7,7 +7,7 @@
 菜单栏只按当前图标和数字的自然宽度占位，不预留固定宽度；悬停可查看指标说明。
 面板独立定位，数字长短变化不会带动已打开的面板移动。
 刷新警告复用左侧图标位置，不额外预留空白。
-点击会立即刷新并打开详情面板。面板按“额度窗口、Credits、历史趋势、额度重置券、Tibo 的重置动态”独立分区。
+点击会立即刷新并打开详情面板。账号卡下方显示当前 ChatGPT 套餐的本期有效截止时间及秒级倒计时；面板按“额度窗口、Credits、历史趋势、额度重置券、Tibo 的重置动态”独立分区。
 额度分类标题独立于卡片，每个额度使用相同内边距与间距：名称与百分比一行，
 进度条贯穿卡片可用宽度，重置时间另起一行，不使用行间分隔线。点击额度或 Credits 整卡同步切换菜单栏和趋势；
 整卡选中背景与右侧图钉不改变布局尺寸。
@@ -28,7 +28,11 @@
 ## 数据来源
 
 应用优先启动本机已有的官方 `codex app-server`，调用稳定的只读
-`account/rateLimits/read` 方法。它使用 Codex 已有登录态，不读取、复制或显示令牌。
+`account/rateLimits/read` 方法。额度链路使用 Codex 已有登录态，不复制或显示令牌。
+套餐有效期目前不在 app-server 响应中：应用会只读获取 `~/.codex/auth.json` 的现有 OAuth access token，
+按账号低频调用 ChatGPT 的未公开只读 `backend-api/subscriptions` 接口；令牌仅放入请求头，不写日志或数据库，
+接口失败也不会影响额度刷新。界面采用服务端 `active_until`，不把含义不同的额度重置时间或
+`entitlement.expires_at` 当作套餐截止时间。该内部接口可能随 ChatGPT 更新而变化。
 协议说明见 [OpenAI Codex app-server README](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)。
 应用优先采用 `rateLimitsByLimitId` 多桶视图；没有时才读取兼容的 `rateLimits` 单桶视图，
 避免把同一额度窗口重复显示。

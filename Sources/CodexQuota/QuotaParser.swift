@@ -85,14 +85,18 @@ enum QuotaParser {
                 email: nil,
                 planType: nil,
                 accountType: nil,
+                chatgptAccountID: nil,
                 credentialSource: nil,
                 requiresOpenaiAuth: requiresOpenaiAuth
             )
         }
+        let workspaceRouting = (root["result"] as? [String: Any])?["workspaceRouting"] as? [String: Any]
+            ?? root["workspaceRouting"] as? [String: Any]
         return CodexAccountInfo(
             email: account["email"] as? String,
             planType: account["planType"] as? String,
             accountType: account["type"] as? String,
+            chatgptAccountID: workspaceRouting?["chatgptAccountId"] as? String,
             credentialSource: account["credentialSource"] as? String,
             requiresOpenaiAuth: requiresOpenaiAuth
         )

@@ -371,6 +371,7 @@ private final class AppServerOperation: @unchecked Sendable {
         identifiedInstallation.accountEmail = info?.email
         identifiedInstallation.planType = info?.planType
         identifiedInstallation.accountType = info?.accountType
+        identifiedInstallation.chatgptAccountID = info?.chatgptAccountID
         identifiedInstallation.credentialSource = info?.credentialSource
         identifiedInstallation.requiresOpenaiAuth = info?.requiresOpenaiAuth ?? false
 

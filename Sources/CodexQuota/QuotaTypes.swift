@@ -7,6 +7,8 @@ struct CodexInstallation: Identifiable, Equatable, Sendable {
     var accountEmail: String?
     var planType: String?
     var accountType: String? = nil
+    /// ChatGPT 内部账号 ID；用于把套餐信息严格绑定到当前额度账号。
+    var chatgptAccountID: String? = nil
     /// Amazon Bedrock 账号的凭证来源；仅在 accountType == "amazonBedrock" 时有意义。
     var credentialSource: String? = nil
     /// 服务端标记该账号是否需要重新走 OpenAI 认证。
@@ -89,6 +91,7 @@ struct CodexAccountInfo: Equatable, Sendable {
     let email: String?
     let planType: String?
     let accountType: String?
+    let chatgptAccountID: String?
     let credentialSource: String?
     let requiresOpenaiAuth: Bool
 }

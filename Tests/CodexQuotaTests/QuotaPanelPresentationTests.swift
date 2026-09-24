@@ -21,6 +21,21 @@ import Testing
     #expect(QuotaPanelPresentation.resetText(until: now.addingTimeInterval(187_200), now: now) == "2 天 4 小时后重置")
 }
 
+@Test func panelPlanExpirationPreservesServerPrecisionAndCountdownBoundary() {
+    let date = Date(timeIntervalSince1970: 1_800_000_000.125)
+    let subscription = PlanSubscription(
+        accountID: "account-123",
+        activeUntil: date,
+        fractionalSecondDigits: 3,
+        observedAt: Date(timeIntervalSince1970: 1)
+    )
+    let utc = TimeZone(secondsFromGMT: 0)!
+    #expect(QuotaPanelPresentation.planActiveUntilText(subscription, timeZone: utc) == "2027-01-15 08:00:00.125")
+    #expect(QuotaPanelPresentation.planCountdownText(until: date, now: date) == "已到本期有效截止时间")
+    #expect(QuotaPanelPresentation.planCountdownText(until: date, now: date.addingTimeInterval(-3_661)) == "还剩 01:01:01")
+    #expect(QuotaPanelPresentation.planCountdownText(until: date, now: date.addingTimeInterval(-90_061)) == "还剩 1 天 01:01:01")
+}
+
 @Test func panelResetCreditListQualifiesMissingAndPartialDetails() {
     let expiry = Date(timeIntervalSince1970: 1_800_000_000)
     func detail(_ id: String, _ date: Date?) -> ResetCreditDetail {

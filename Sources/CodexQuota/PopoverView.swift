@@ -75,6 +75,7 @@ struct PopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             headerBar
             identityStatusCard
+            planSubscriptionCard
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -320,6 +321,56 @@ struct PopoverView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .fill(Color.primary.opacity(0.05))
                 )
+        }
+    }
+
+    @ViewBuilder
+    private var planSubscriptionCard: some View {
+        if model.displaySnapshot?.installation?.accountType == "chatgpt" {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("套餐有效期")
+                        .font(.caption.weight(.medium))
+                    Spacer(minLength: 0)
+                    if model.isLoadingPlanSubscription {
+                        ProgressView().controlSize(.mini)
+                    }
+                    if model.planSubscriptionErrorMessage != nil {
+                        Button {
+                            model.retryPlanSubscription()
+                        } label: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                        .help("\(model.planSubscriptionErrorMessage ?? "套餐有效期更新失败")；点击重试")
+                    }
+                }
+                if let subscription = model.planSubscription {
+                    Text("本期有效至  \(QuotaPanelPresentation.planActiveUntilText(subscription))")
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                        .textSelection(.enabled)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(QuotaPanelPresentation.planCountdownText(
+                            until: subscription.activeUntil,
+                            now: context.date
+                        ))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(subscription.activeUntil > context.date ? Color.secondary : Color.orange)
+                    }
+                } else {
+                    Text(model.isLoadingPlanSubscription ? "正在读取套餐有效期…" : "未返回套餐有效期")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
         }
     }
 

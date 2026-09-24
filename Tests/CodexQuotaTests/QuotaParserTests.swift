@@ -64,12 +64,13 @@ import Testing
 
 @Test func parsesAccountAndTimestampWithoutFractionalSeconds() throws {
     let accountJSON = """
-    {"id":2,"result":{"account":{"type":"chatgpt","email":"user@example.com","planType":"plus"},"requiresOpenaiAuth":true}}
+    {"id":2,"result":{"account":{"type":"chatgpt","email":"user@example.com","planType":"plus"},"requiresOpenaiAuth":true,"workspaceRouting":{"chatgptAccountId":"account-123"}}}
     """
     let account = try #require(QuotaParser.accountInfo(from: Data(accountJSON.utf8)))
     #expect(account.email == "user@example.com")
     #expect(account.planType == "plus")
     #expect(account.accountType == "chatgpt")
+    #expect(account.chatgptAccountID == "account-123")
     #expect(account.requiresOpenaiAuth == true)
 
     let logJSON = """
