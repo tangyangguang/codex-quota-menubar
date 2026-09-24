@@ -11,11 +11,21 @@ swift test
 # 生成 universal binary，使任意 Mac 都能运行。
 swift build -c release --arch arm64 --arch x86_64
 
-# universal 构建的产物位于 apple/Products/Release，单架构则在 release/。
-if [[ -f "$project_dir/.build/apple/Products/Release/CodexQuota" ]]; then
-    binary_path="$project_dir/.build/apple/Products/Release/CodexQuota"
-else
-    binary_path="$project_dir/.build/release/CodexQuota"
+# universal 构建的产物路径随 SwiftPM 版本变化，按存在顺序挑选：
+# 新版 SwiftPM (6.x) 为 out/Products/Release，旧版为 apple/Products/Release；
+# 单架构构建为 release/。必须选真正的 universal 产物，避免误用陈旧缓存。
+for candidate in \
+    "$project_dir/.build/out/Products/Release/CodexQuota" \
+    "$project_dir/.build/apple/Products/Release/CodexQuota" \
+    "$project_dir/.build/release/CodexQuota"; do
+    if [[ -f "$candidate" ]]; then
+        binary_path="$candidate"
+        break
+    fi
+done
+if [[ -z "${binary_path:-}" ]]; then
+    echo "未找到 release 构建产物" >&2
+    exit 1
 fi
 
 # Recreate only this script's generated application bundle.
