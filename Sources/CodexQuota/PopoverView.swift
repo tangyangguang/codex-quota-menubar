@@ -179,7 +179,7 @@ struct PopoverView: View {
                 }
                 Button("重试") {
                     isShowingErrorDetails = false
-                    model.refresh()
+                    model.refresh(forcePlanSubscription: true)
                 }
                 if model.errorKind == .auth {
                     Button("重新登录") {
@@ -238,7 +238,8 @@ struct PopoverView: View {
             }
             Spacer()
             Button {
-                model.refresh()
+                // 手动刷新强制同步套餐有效期（跳过 1 小时节流），保证换套餐/续费后立即拿到最新状态。
+                model.refresh(forcePlanSubscription: true)
             } label: {
                 ZStack {
                     Image(systemName: "arrow.clockwise")
@@ -253,8 +254,8 @@ struct PopoverView: View {
             .buttonStyle(.plain)
             .disabled(model.isRefreshing)
             .foregroundStyle(.secondary)
-            .help("刷新额度")
-            .accessibilityLabel("刷新额度")
+            .help("刷新额度（含套餐有效期）")
+            .accessibilityLabel("刷新额度（含套餐有效期）")
             Button {
                 model.hideAccountEmail.toggle()
             } label: {
@@ -422,7 +423,7 @@ struct PopoverView: View {
                     .help("启动 codex login 并打开浏览器授权")
                 }
                 Button {
-                    model.refresh()
+                    model.refresh(forcePlanSubscription: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.caption2)
@@ -430,7 +431,7 @@ struct PopoverView: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .foregroundStyle(.tint)
-                .help("重新刷新")
+                .help("重新刷新（含套餐有效期）")
             }
         } else if let snapshot = model.displaySnapshot {
             HStack(spacing: 6) {

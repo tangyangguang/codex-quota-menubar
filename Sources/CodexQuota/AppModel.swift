@@ -144,6 +144,8 @@ final class AppModel {
     @ObservationIgnored private var automaticRefreshActivity: NSObjectProtocol?
     @ObservationIgnored private var isAsleep = false
     @ObservationIgnored private var refreshRequestedWhileBusy = false
+    /// 忙时补发的那一轮是否需要强制刷新套餐有效期（手动刷新在途时被合并的场景）。
+    @ObservationIgnored private var refreshRequestedWhileBusyForce = false
     @ObservationIgnored private var didRegisterSleepWakeObservers = false
     @ObservationIgnored private var metricSelectionAccountKey: String?
     /// 历史加载代际计数：快速切换范围/账号时，过期任务的结果不得写回界面。
@@ -387,10 +389,15 @@ final class AppModel {
         return windows.first
     }
 
-    func refresh() {
+    /// 拉取最新额度。
+    /// - Parameter forcePlanSubscription: 顶部手动刷新传 true，跳过套餐有效期的 1 小时
+    ///   节流，确保换套餐/续费后立即拿到最新的有效期；自动刷新等常规路径保持节流不变。
+    func refresh(forcePlanSubscription: Bool = false) {
         guard !isRefreshing else {
             // 用户刚切换账号或主动打开面板时，不应因为上一轮尚未结束而丢掉刷新。
             refreshRequestedWhileBusy = true
+            // 只要被合并的请求里有一次是手动强制刷新，补发轮次就按强制处理。
+            refreshRequestedWhileBusyForce = refreshRequestedWhileBusyForce || forcePlanSubscription
             return
         }
         isRefreshing = true
@@ -405,7 +412,9 @@ final class AppModel {
                 endAutomaticRefreshActivity()
                 if refreshRequestedWhileBusy {
                     refreshRequestedWhileBusy = false
-                    refresh()
+                    let pendingForce = refreshRequestedWhileBusyForce
+                    refreshRequestedWhileBusyForce = false
+                    refresh(forcePlanSubscription: pendingForce)
                 }
             }
             // 请求在途时用户可能切换账号：记录发起时的选择，结果写回前校验，
@@ -422,7 +431,10 @@ final class AppModel {
                 snapshot = value
                 mergeInstallation(from: value)
                 synchronizePlanSubscription(with: value.installation)
-                refreshPlanSubscriptionIfNeeded(for: value.installation)
+                refreshPlanSubscriptionIfNeeded(
+                    for: value.installation,
+                    force: forcePlanSubscription
+                )
                 restoreMetricSelectionIfNeeded(for: value)
                 // 只有 app-server 实时数据才记为“可信”，用于失败时回退显示。
                 // sessionLog 路径不污染 lastReliableSnapshot。
@@ -919,14 +931,20 @@ final class AppModel {
 
     func retryPlanSubscription() {
         guard let installation = displaySnapshot?.installation,
-              let accountID = installation.chatgptAccountID,
+              installation.chatgptAccountID != nil,
               installation.accountType == "chatgpt"
         else { return }
-        planSubscriptionLastAttempt.removeValue(forKey: accountID)
-        refreshPlanSubscriptionIfNeeded(for: installation)
+        refreshPlanSubscriptionIfNeeded(for: installation, force: true)
     }
 
-    private func refreshPlanSubscriptionIfNeeded(for installation: CodexInstallation?) {
+    /// 拉取套餐有效期。
+    /// - Parameter force: 手动刷新/手动重试时为 true，跳过 1 小时节流；
+    ///   常规自动刷新为 false，继续受节流保护，避免每 30 秒冲击内部接口。
+    ///   在途去重（同账号只允许一个请求）与代际校验对两种路径都生效。
+    private func refreshPlanSubscriptionIfNeeded(
+        for installation: CodexInstallation?,
+        force: Bool
+    ) {
         guard installation?.accountType == "chatgpt",
               let accountID = installation?.chatgptAccountID,
               !accountID.isEmpty,
@@ -934,7 +952,8 @@ final class AppModel {
               !planSubscriptionRequestsInFlight.contains(accountID)
         else { return }
         let now = Date()
-        if let lastAttempt = planSubscriptionLastAttempt[accountID],
+        if !force,
+           let lastAttempt = planSubscriptionLastAttempt[accountID],
            now.timeIntervalSince(lastAttempt) < Self.planSubscriptionMinimumInterval {
             return
         }
